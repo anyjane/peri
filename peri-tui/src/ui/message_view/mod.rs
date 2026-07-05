@@ -74,6 +74,14 @@ pub enum MessageViewModel {
         /// 预计算的语义 hash（构造/变更时更新，rebuild 直接读取避免重算）
         content_hash: u64,
     },
+    /// 轮次分隔符：显示在当前轮次 Agent 回复完成后、下一个用户输入之前。
+    /// 包含上一轮用户输入文本（截断至 64 字符），视觉上使用 ═ 线框围。
+    TurnDivider {
+        /// 上一轮的用户输入文本（截断至 64 字符）
+        content: String,
+        /// 预计算的语义 hash
+        content_hash: u64,
+    },
     /// SubAgent 执行块（可折叠，含滑动窗口消息）
     SubAgentGroup {
         agent_id: String,
@@ -212,6 +220,10 @@ impl PartialEq for MessageViewModel {
                     && a_batch == b_batch
                     && a_instance_id == b_instance_id
             }
+            (
+                MessageViewModel::TurnDivider { content: a, .. },
+                MessageViewModel::TurnDivider { content: b, .. },
+            ) => a == b,
             _ => false,
         }
     }
@@ -310,6 +322,10 @@ impl Hash for MessageViewModel {
                 bg_hash.hash(state);
                 batch_agents.hash(state);
                 instance_id.hash(state);
+            }
+            MessageViewModel::TurnDivider { content, .. } => {
+                7u8.hash(state);
+                content.hash(state);
             }
         }
     }
@@ -482,6 +498,7 @@ impl MessageViewModel {
             MessageViewModel::CacheWarning { content_hash, .. } => *content_hash,
             MessageViewModel::ToolCallGroup { content_hash, .. } => *content_hash,
             MessageViewModel::SubAgentGroup { content_hash, .. } => *content_hash,
+            MessageViewModel::TurnDivider { content_hash, .. } => *content_hash,
         }
     }
 
@@ -499,6 +516,7 @@ impl MessageViewModel {
             MessageViewModel::CacheWarning { content_hash, .. } => *content_hash = hash,
             MessageViewModel::ToolCallGroup { content_hash, .. } => *content_hash = hash,
             MessageViewModel::SubAgentGroup { content_hash, .. } => *content_hash = hash,
+            MessageViewModel::TurnDivider { content_hash, .. } => *content_hash = hash,
         }
     }
 }

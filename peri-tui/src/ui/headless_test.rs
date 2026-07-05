@@ -2453,6 +2453,9 @@ fn bg_diag_print_vms(app: &App, label: &str) {
                 let preview: String = content.chars().take(40).collect();
                 eprintln!("  [{}] CacheWarning({})", i, preview);
             }
+            MessageViewModel::TurnDivider { content, .. } => {
+                eprintln!("  [{}] TurnDivider({})", i, content);
+            }
         }
     }
     eprintln!(
