@@ -185,6 +185,7 @@ vendor/
 .worktrees/
 
 .peri
+.codegraph/
 node_modules
 dist
 settings.json
