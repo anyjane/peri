@@ -1,6 +1,6 @@
 //! App 级 UI 状态：跨 session 共享的全局 UI 临时状态
 
-use std::{cell::Cell, time::Instant};
+use std::{cell::Cell, time::{Duration, Instant}};
 
 use super::{oauth_prompt::OAuthPrompt, setup_wizard::SetupWizardPanel};
 
@@ -24,6 +24,17 @@ pub struct GlobalUiState {
     pub rewind_busy_hint_until: Option<Instant>,
     pub quit_requested: bool,
     pub mouse_available: Option<bool>,
+    /// Mouse capture 开关状态（初始为 true 因 main.rs 启动时发送 EnableMouseCapture）
+    pub mouse_capture_enabled: bool,
+    /// 持续 N 秒的提示信息（文字, 过期时间）
+    pub notification: Option<(String, Instant)>,
+}
+
+impl GlobalUiState {
+    /// 设置一个自动消失的提示消息
+    pub fn notify(&mut self, msg: impl Into<String>, duration_secs: u64) {
+        self.notification = Some((msg.into(), Instant::now() + Duration::from_secs(duration_secs)));
+    }
 }
 
 impl Default for GlobalUiState {
@@ -46,6 +57,8 @@ impl GlobalUiState {
             rewind_busy_hint_until: None,
             quit_requested: false,
             mouse_available: None,
+            mouse_capture_enabled: true,
+            notification: None,
         }
     }
 }
