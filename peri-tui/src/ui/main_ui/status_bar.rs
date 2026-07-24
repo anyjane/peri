@@ -461,6 +461,7 @@ fn render_second_row(f: &mut Frame, app: &App, area: Rect) {
                     ("/".to_string(), lc.tr("key-command")),
                     ("Shift+Enter".to_string(), lc.tr("key-newline")),
                     ("Ctrl+T".to_string(), lc.tr("key-switch-model")),
+                    ("Ctrl+P".to_string(), lc.tr("key-localpaste")),
                     ("Ctrl+U/D".to_string(), lc.tr("key-scroll")),
                 ]
             } else {
@@ -468,6 +469,7 @@ fn render_second_row(f: &mut Frame, app: &App, area: Rect) {
                     ("/".to_string(), lc.tr("key-command")),
                     ("Shift+Enter".to_string(), lc.tr("key-newline")),
                     ("Ctrl+T".to_string(), lc.tr("key-switch-model")),
+                    ("Ctrl+P".to_string(), lc.tr("key-localpaste")),
                 ]
             };
             format_hints(&hints, key_style, desc_style)
