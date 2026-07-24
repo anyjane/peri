@@ -190,6 +190,7 @@ side-projects/site-project/workspace.json
 .worktrees/
 
 .peri
+.codegraph/
 node_modules
 dist
 settings.json
