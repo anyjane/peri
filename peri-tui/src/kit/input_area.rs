@@ -33,11 +33,12 @@ use crate::i18n;
 use crate::kit::acp_types::AcpEventWithEpoch;
 use crate::kit::atoms::PredictionState;
 use crate::kit::atoms::{
-    ACP_STATE, ACTIVE_PANEL, AT_MENTION_ACTIVE, AVAILABLE_SLASH_COMMANDS,
+    ACP_STATE, ACTIVE_PANEL, AT_MENTION_ACTIVE, AVAILABLE_SLASH_COMMANDS, DOLLAR_ACTIVE,
+    DOLLAR_PREFIX, DOLLAR_SELECTED_INDEX, FIND_FILE_LIST, FIND_SCAN_STATE, FindScanState,
     INPUT_AREA_ESC_PREFIX, INPUT_BUFFER, LANG_VERSION, LOCAL_EVENT_TX, MENTION_BROWSE_PATH,
     MENTION_DIR_ENTRIES, MENTION_PREFIX, MENTION_SELECTED_INDEX, POPUP_KIND, PREDICTION,
-    SERVICE_SNAPSHOT, SKILL_NAMES, SLASH_HINT_ACTIVE, SLASH_PREFIX, SLASH_SELECTED_INDEX, SUBMIT_TX,
-    WIZARD_ACTIVE,
+    SERVICE_SNAPSHOT, SKILL_NAMES, SLASH_HINT_ACTIVE, SLASH_PREFIX, SLASH_SELECTED_INDEX,
+    SUBMIT_TX, WIZARD_ACTIVE,
 };
 use crate::kit::focus_router::input_accepts_key;
 use crate::kit::input_history::{history_down, history_up, push_history, reset_history_cursor};
@@ -189,6 +190,7 @@ pub fn InputArea(props: &InputAreaProps, mut hooks: Hooks) -> impl Into<AnyEleme
                         submit_text(submitted);
                         reset_mention_popup();
                         reset_slash_popup();
+                        reset_dollar_popup();
                         *PREDICTION.state().write() = PredictionState::default();
                         EventResult::Consumed
                     }
@@ -210,6 +212,7 @@ pub fn InputArea(props: &InputAreaProps, mut hooks: Hooks) -> impl Into<AnyEleme
                         state.write().clear();
                         reset_mention_popup();
                         reset_slash_popup();
+                        reset_dollar_popup();
                         EventResult::Consumed
                     }
                     KeyCode::Char('a') if is_ctrl && !mention_active && !slash_active => {
@@ -438,6 +441,7 @@ pub fn InputArea(props: &InputAreaProps, mut hooks: Hooks) -> impl Into<AnyEleme
                             state.write().replace_all_no_undo(text);
                             reset_mention_popup();
                             reset_slash_popup();
+                            reset_dollar_popup();
                             return EventResult::Consumed;
                         }
                         EventResult::Ignored
@@ -549,6 +553,8 @@ pub fn InputArea(props: &InputAreaProps, mut hooks: Hooks) -> impl Into<AnyEleme
     // TurnInterrupted 递增 RENDER_HEARTBEAT → AppShell 重渲染 → InputArea 级联重渲染 → effect 执行。
     {
         let _hb = hooks.use_atom(&crate::kit::atoms::RENDER_HEARTBEAT);
+        // 后台扫描完成写入 FIND_FILE_LIST → wake → 弹窗显示结果
+        let _find_list = hooks.use_atom(&FIND_FILE_LIST);
         let hb_val = *_hb.read();
         let state_for_effect = state;
         hooks.use_effect(
@@ -591,6 +597,22 @@ pub fn InputArea(props: &InputAreaProps, mut hooks: Hooks) -> impl Into<AnyEleme
     } else {
         String::new()
     };
+    let dollar_active = *DOLLAR_ACTIVE.state().read();
+    let dollar_filter = if dollar_active {
+        DOLLAR_PREFIX.state().read().clone()
+    } else {
+        String::new()
+    };
+    let dollar_items = if dollar_active {
+        crate::kit::find_file::filter_find_file_list(&dollar_filter)
+    } else {
+        Vec::new()
+    };
+    let dollar_popup_height = if dollar_active {
+        popup_height(dollar_items.len())
+    } else {
+        0
+    };
 
     // 计算 editor 视口高度（用于渲染窗口裁剪）
     let text_width = composer_area
@@ -623,6 +645,7 @@ pub fn InputArea(props: &InputAreaProps, mut hooks: Hooks) -> impl Into<AnyEleme
     };
     let mention_select_state = state;
     let slash_select_state = state;
+    let dollar_select_state = state;
 
     let slash_popup_height = if slash_active {
         popup_height(slash_items.len())
@@ -648,8 +671,12 @@ pub fn InputArea(props: &InputAreaProps, mut hooks: Hooks) -> impl Into<AnyEleme
     } else {
         0
     };
-    let ov_height = slash_popup_height.max(mention_popup_height);
-    *overlay_height.lock() = slash_popup_height.max(mention_popup_height);
+    let ov_height = slash_popup_height
+        .max(mention_popup_height)
+        .max(dollar_popup_height);
+    *overlay_height.lock() = slash_popup_height
+        .max(mention_popup_height)
+        .max(dollar_popup_height);
     let total_height = if hidden {
         0
     } else {
@@ -754,6 +781,23 @@ pub fn InputArea(props: &InputAreaProps, mut hooks: Hooks) -> impl Into<AnyEleme
                     }))),
                     on_cancel: Arc::new(Mutex::new(Handler::from(|_: ()| {
                         reset_mention_popup();
+                    }))),
+                )).into_any()
+            } else {
+                element!(View(height: Constraint::Length(0), width: Constraint::Length(0))).into_any()
+            } }
+            { if !hidden && dollar_active {
+                element!(MentionPopup(
+                    selected_index: &DOLLAR_SELECTED_INDEX,
+                    prefix: dollar_filter.clone(),
+                    items: dollar_items.clone(),
+                    on_select: Arc::new(Mutex::new(Handler::from(move |replacement: String| {
+                        let mut editor = dollar_select_state.write();
+                        replace_last_dollar(&mut editor, &replacement);
+                        reset_dollar_popup();
+                    }))),
+                    on_cancel: Arc::new(Mutex::new(Handler::from(|_: ()| {
+                        reset_dollar_popup();
                     }))),
                 )).into_any()
             } else {
@@ -926,6 +970,60 @@ fn reset_mention_popup() {
     MENTION_BROWSE_PATH.state().write().clear();
     MENTION_DIR_ENTRIES.state().write().clear();
     *MENTION_SELECTED_INDEX.state().write() = 0;
+}
+
+fn reset_dollar_popup() {
+    *DOLLAR_ACTIVE.state().write() = false;
+    DOLLAR_PREFIX.state().write().clear();
+    *DOLLAR_SELECTED_INDEX.state().write() = 0;
+}
+
+/// 首次 `$` 激活 / cwd 变化时启动后台递归扫描，结果写入 FIND_FILE_LIST。
+///
+/// 阻塞 I/O（目录遍历）在 std::thread::spawn 独立线程执行，不卡 UI。
+/// cwd 为空（测试环境）时 no-op，保证测试确定性。
+fn maybe_start_find_scan() {
+    let cwd = SERVICE_SNAPSHOT.state().read().cwd.clone();
+    if cwd.is_empty() {
+        return;
+    }
+    let state = FIND_SCAN_STATE.get_or_init(|| parking_lot::Mutex::new(None));
+    {
+        let mut guard = state.lock();
+        let already_started = guard
+            .as_ref()
+            .map(|s| s.cwd == cwd && s.started)
+            .unwrap_or(false);
+        if already_started {
+            return;
+        }
+        *guard = Some(FindScanState {
+            cwd: cwd.clone(),
+            started: true,
+        });
+    }
+    std::thread::spawn(move || {
+        let files = crate::kit::find_file::scan_cwd_files_recursive(&cwd);
+        *FIND_FILE_LIST.state().write() = files;
+    });
+}
+
+fn replace_last_dollar(state: &mut TextAreaState, replacement: &str) {
+    if let Some(dollar_byte) = state.text.rfind('$') {
+        let before = crate::components::textarea::History::snapshot(state);
+        let after_dollar_byte = dollar_byte + 1;
+        let keep_until_byte = state.text[after_dollar_byte..]
+            .char_indices()
+            .take_while(|(_, c)| !c.is_whitespace())
+            .last()
+            .map(|(i, c)| after_dollar_byte + i + c.len_utf8())
+            .unwrap_or(after_dollar_byte);
+        // $ 本身也是 token 的一部分：从 dollar_byte 起 drain，整段（$+查询）被路径替换
+        state.text.drain(dollar_byte..keep_until_byte);
+        state.text.insert_str(dollar_byte, replacement);
+        state.cursor = state.text.chars().count();
+        state.record_edit(before);
+    }
 }
 
 fn reset_slash_popup() {
@@ -1115,7 +1213,8 @@ fn update_popup_prefix(state: &TextAreaState) {
             if browse_path != current_browse || entries_empty {
                 *MENTION_BROWSE_PATH.state().write() = browse_path.clone();
                 let cwd = SERVICE_SNAPSHOT.state().read().cwd.clone();
-                let entries = scan_directory_single_level(&std::path::Path::new(&cwd), &browse_path);
+                let entries =
+                    scan_directory_single_level(&std::path::Path::new(&cwd), &browse_path);
                 *MENTION_DIR_ENTRIES.state().write() = entries;
                 *MENTION_SELECTED_INDEX.state().write() = 0;
             }
@@ -1124,6 +1223,24 @@ fn update_popup_prefix(state: &TextAreaState) {
         MENTION_PREFIX.state().write().clear();
         MENTION_BROWSE_PATH.state().write().clear();
         MENTION_DIR_ENTRIES.state().write().clear();
+    }
+
+    // ── $ 全路径文件搜索（镜像 @ 检测：光标前最近 $，$ 后无空白、非 $ 本身）──
+    let dollar_active_now = if let Some(dollar_idx) = before_cursor.rfind('$') {
+        let after = &before_cursor[dollar_idx + 1..];
+        !after.contains(char::is_whitespace) && after != "$"
+    } else {
+        false
+    };
+    *DOLLAR_ACTIVE.state().write() = dollar_active_now;
+    if dollar_active_now {
+        if let Some(dollar_idx) = before_cursor.rfind('$') {
+            let prefix = before_cursor[dollar_idx + 1..].to_string();
+            *DOLLAR_PREFIX.state().write() = prefix;
+            maybe_start_find_scan();
+        }
+    } else {
+        DOLLAR_PREFIX.state().write().clear();
     }
 }
 

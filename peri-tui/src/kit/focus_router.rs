@@ -4,7 +4,7 @@
 //! 目标优先级：Popup > InlineCompletion > Panel > Input > Message。
 
 use crate::kit::atoms::{
-    ACTIVE_PANEL, AT_MENTION_ACTIVE, POPUP_KIND, PopupKind, SLASH_HINT_ACTIVE,
+    ACTIVE_PANEL, AT_MENTION_ACTIVE, DOLLAR_ACTIVE, POPUP_KIND, PopupKind, SLASH_HINT_ACTIVE,
 };
 use ratatui_kit::crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 
@@ -107,7 +107,10 @@ pub enum GlobalShortcut {
 pub fn active_layer() -> FocusLayer {
     if let Some(kind) = *POPUP_KIND.state().read() {
         FocusLayer::Popup(kind)
-    } else if *AT_MENTION_ACTIVE.state().read() || *SLASH_HINT_ACTIVE.state().read() {
+    } else if *AT_MENTION_ACTIVE.state().read()
+        || *SLASH_HINT_ACTIVE.state().read()
+        || *DOLLAR_ACTIVE.state().read()
+    {
         FocusLayer::InlineCompletion
     } else if ACTIVE_PANEL.state().read().is_some() {
         FocusLayer::Panel

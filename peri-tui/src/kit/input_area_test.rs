@@ -76,6 +76,8 @@ fn reset_popup_atoms() {
     *SLASH_HINT_ACTIVE.state().write() = false;
     MENTION_PREFIX.state().write().clear();
     SLASH_PREFIX.state().write().clear();
+    *DOLLAR_ACTIVE.state().write() = false;
+    DOLLAR_PREFIX.state().write().clear();
 }
 
 fn reset_submit_side_effect_state() {
@@ -380,7 +382,10 @@ fn test_filter_files_mention_dir_trailing_slash_dont_interfere() {
     ];
     // 匹配 "comp" 时应同时匹配目录和文件
     let result = filter_files_for_mention("comp");
-    assert!(result.contains(&"components/".to_string()), "目录 / 尾缀不应干扰匹配");
+    assert!(
+        result.contains(&"components/".to_string()),
+        "目录 / 尾缀不应干扰匹配"
+    );
     assert!(result.contains(&"comp_main.rs".to_string()));
 }
 
@@ -404,4 +409,49 @@ fn test_paste_does_not_trigger_slash_or_mention_popup() {
     reset_slash_popup();
     assert!(!*AT_MENTION_ACTIVE.state().read());
     assert!(!*SLASH_HINT_ACTIVE.state().read());
+}
+
+#[test]
+#[serial]
+fn test_update_popup_prefix_dollar_trigger() {
+    crate::kit::atoms::init_atoms();
+    reset_popup_atoms();
+    let mut s = TextAreaState::default();
+    s.insert_str("look at $src/kit");
+    update_popup_prefix(&s);
+    // 触发了 $ 全路径搜索弹窗，prefix 为 $ 后的查询。
+    assert!(*DOLLAR_ACTIVE.state().read());
+    assert_eq!(DOLLAR_PREFIX.state().read().as_str(), "src/kit");
+}
+
+#[test]
+#[serial]
+fn test_update_popup_prefix_dollar_with_space_disables() {
+    crate::kit::atoms::init_atoms();
+    reset_popup_atoms();
+    let mut s = TextAreaState::default();
+    s.insert_str("price is $5 and more");
+    update_popup_prefix(&s);
+    // $ 后含空白 → 关闭弹窗（避免 shell 变量场景误触发）。
+    assert!(!*DOLLAR_ACTIVE.state().read());
+    assert!(DOLLAR_PREFIX.state().read().is_empty());
+}
+
+#[test]
+fn test_replace_last_dollar_replaces_token() {
+    let mut s = TextAreaState::default();
+    s.insert_str("see $src/main.rs for details");
+    replace_last_dollar(&mut s, "src/main.rs");
+    // $token 被路径替换，光标移到末尾
+    assert_eq!(s.text, "see src/main.rs for details");
+    assert_eq!(s.cursor, s.text.chars().count());
+}
+
+#[test]
+fn test_replace_last_dollar_no_dollar() {
+    let mut s = TextAreaState::default();
+    s.insert_str("no dollar here");
+    replace_last_dollar(&mut s, "src/main.rs");
+    // 无 $ 时 no-op
+    assert_eq!(s.text, "no dollar here");
 }
