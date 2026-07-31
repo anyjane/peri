@@ -3,7 +3,7 @@
 use crate::i18n;
 use crate::kit::tui_render_unit::{
     TuiAskUserBlock, TuiCollapsedGroup, TuiDivider, TuiHunkLineKind, TuiNoteLevel, TuiRenderUnit,
-    TuiSubAgentGroup, TuiSystemNote, TuiToolCard,
+    TuiSubAgentGroup, TuiSystemNote, TuiToolCard, TuiTurnDivider,
 };
 use fluent_bundle::FluentValue;
 use peri_theme::atoms::THEME_ATOM;
@@ -266,6 +266,7 @@ pub(super) fn vm_to_lines_cached(
         TuiRenderUnit::TuiSubAgentGroup(data) => render_subagent_group_lines(data, width),
         TuiRenderUnit::TuiCollapsedGroup(data) => render_collapsed_group_lines(data),
         TuiRenderUnit::TuiDivider(data) => render_divider_lines(data),
+        TuiRenderUnit::TuiTurnDivider(data) => render_turn_divider_lines(data),
         TuiRenderUnit::TuiAskUserBlock(data) => render_ask_user_block_lines(data),
     }
 }
@@ -674,6 +675,27 @@ fn render_divider_lines(data: &TuiDivider) -> Vec<Line<'static>> {
             Style::default().fg(semantic.text.dim),
         )])]
     }
+}
+
+/// Render a turn-end divider: thick separator line, user input prefixed with ↳, thick separator line.
+///
+/// Uses border.dim for separator lines and text.muted for the input text,
+/// providing a clear visual break between turns.
+fn render_turn_divider_lines(data: &TuiTurnDivider) -> Vec<Line<'static>> {
+    let semantic = THEME_ATOM.state().read().semantic;
+    // 用粗线 ━（U+2501）替代细线 ─，配合 border.dim 色增强视觉对比
+    let sep = Line::from(Span::styled(
+        "\u{2501}\u{2501}\u{2501}\u{2501}\u{2501}\u{2501}\u{2501}\u{2501}\u{2501}\u{2501}\u{2501}\u{2501}\u{2501}\u{2501}\u{2501}\u{2501}\u{2501}\u{2501}\u{2501}\u{2501}",
+        Style::default().fg(semantic.border.dim),
+    ));
+    vec![
+        sep.clone(),
+        Line::from(Span::styled(
+            format!("\u{21b3} {}", data.content),
+            Style::default().fg(semantic.text.muted),
+        )),
+        sep,
+    ]
 }
 
 fn render_ask_user_block_lines(data: &TuiAskUserBlock) -> Vec<Line<'static>> {

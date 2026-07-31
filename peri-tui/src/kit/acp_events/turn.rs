@@ -6,7 +6,8 @@ use super::*;
 use crate::kit::acp_types::CurrentTurn;
 use crate::kit::atoms::{INPUT_BUFFER, RENDER_HEARTBEAT, THREAD_LOAD_TX};
 use crate::kit::tui_render_unit::{
-    TuiAssistantBubble, TuiReasoningBlock, TuiRenderUnit, TuiUserBubble, tui_hash_str,
+    TuiAssistantBubble, TuiReasoningBlock, TuiRenderUnit, TuiTurnDivider, TuiUserBubble,
+    tui_hash_str,
 };
 
 pub(super) fn handle_turn_done(state: &mut BridgeState) {
@@ -19,6 +20,18 @@ pub(super) fn handle_turn_done(state: &mut BridgeState) {
     state.last_pushed_text_len = 0;
     state.last_pushed_reasoning_len = 0;
     state.variant = 0;
+
+    // 注入 TurnDivider：在上一轮用户输入后插入视觉分隔符。
+    // 从 last_submitted_text 读取用户输入文本，截断至 64 字符。
+    if let Some(ref text) = state.last_submitted_text
+        && !text.is_empty()
+    {
+        let truncated: String = text.chars().take(64).collect();
+        state.committed.push_back(TuiRenderUnit::TuiTurnDivider(TuiTurnDivider {
+            content: truncated.clone(),
+            content_hash: tui_hash_str(&truncated),
+        }));
+    }
 
     state.phase = SessionPhase::Idle;
 

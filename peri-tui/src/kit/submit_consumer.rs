@@ -251,6 +251,9 @@ fn execute_view_action(action: ViewActionRequest, acp_client: &AcpTuiClient, cwd
             info!("kit submit_consumer: /exit command received, requesting app exit");
             EXIT_REQUESTED.set(true);
         }
+        ViewActionRequest::ToggleLocalPaste => {
+            crate::kit::event_handlers::toggle_mouse_capture();
+        }
     }
 }
 
@@ -302,6 +305,7 @@ fn extract_vm_text(vm: &crate::kit::tui_render_unit::TuiRenderUnit) -> String {
             format!("[Collapsed: {} ({} items)]", data.title, data.count)
         }
         TuiRenderUnit::TuiDivider(data) => data.label.as_deref().unwrap_or("---").to_string(),
+        TuiRenderUnit::TuiTurnDivider(data) => format!("--- turn end: {} ---", data.content),
         TuiRenderUnit::TuiAskUserBlock(data) => data
             .items
             .iter()

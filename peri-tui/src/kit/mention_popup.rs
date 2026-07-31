@@ -9,7 +9,7 @@ use fuzzy_matcher::FuzzyMatcher;
 use fuzzy_matcher::skim::SkimMatcherV2;
 
 use ratatui_kit::{
-    crossterm::event::{Event, KeyEventKind},
+    crossterm::event::{Event, KeyCode, KeyEventKind},
     prelude::*,
     ratatui::{
         layout::{Constraint, Direction},
@@ -73,6 +73,22 @@ pub fn MentionPopup(props: &MentionPopupProps, mut hooks: Hooks) -> impl Into<An
         if key.kind != KeyEventKind::Press {
             return EventResult::Ignored;
         }
+        // Tab = 确认选择（同 Enter），便于目录浏览时快速进入/选中
+        if key.code == KeyCode::Tab {
+            let selected = {
+                let sel_idx = clamp_selection(*selection.read(), item_count);
+                filtered_for_handler.get(sel_idx).cloned()
+            };
+            if let Some(item) = selected {
+                let mut on_select = on_select.lock().expect("MentionPopup on_select poisoned");
+                (*on_select)(item);
+            } else {
+                let mut on_cancel = on_cancel.lock().expect("MentionPopup on_cancel poisoned");
+                (*on_cancel)(());
+            }
+            return EventResult::Consumed;
+        }
+
         match classify_inline_nav(&key) {
             Some(InlineNavAction::MoveUp) => {
                 let mut s = selection.write();

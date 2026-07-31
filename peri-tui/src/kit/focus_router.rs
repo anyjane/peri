@@ -100,6 +100,8 @@ pub enum GlobalShortcut {
     CyclePermissionMode,
     CycleModel,
     CycleProvider,
+    /// Ctrl+P：切换 Mouse Capture 状态（localpaste）
+    ToggleLocalPaste,
 }
 
 pub fn active_layer() -> FocusLayer {
@@ -130,6 +132,9 @@ pub fn classify_global_shortcut(key: &KeyEvent) -> Option<GlobalShortcut> {
                     return Some(GlobalShortcut::CycleProvider);
                 }
                 return Some(GlobalShortcut::CycleModel);
+            }
+            KeyCode::Char('p') if !key.modifiers.contains(KeyModifiers::SHIFT) => {
+                return Some(GlobalShortcut::ToggleLocalPaste);
             }
             _ => {}
         }

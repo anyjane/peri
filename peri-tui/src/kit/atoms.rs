@@ -248,6 +248,12 @@ pub static INPUT_RESTORE_TEXT: std::sync::OnceLock<parking_lot::Mutex<Option<Str
     std::sync::OnceLock::new();
 
 pub static FILE_LIST: AtomStatic<Vec<String>> = AtomStatic::new(Vec::new);
+/// @mention 当前浏览的目录路径（相对 cwd，空串 = cwd，无尾部 /）。
+/// 由 update_popup_prefix / popup on_select 写入，filter_files_for_mention 读取。
+pub static MENTION_BROWSE_PATH: AtomStatic<String> = AtomStatic::new(String::new);
+/// @mention 当前浏览目录的内容缓存。子目录条目以 / 结尾，含完整相对路径。
+/// 由 update_popup_prefix / popup on_select 写入，filter_files_for_mention 读取。
+pub static MENTION_DIR_ENTRIES: AtomStatic<Vec<String>> = AtomStatic::new(Vec::new);
 pub static MENTION_PREFIX: AtomStatic<String> = AtomStatic::new(String::new);
 pub static SLASH_PREFIX: AtomStatic<String> = AtomStatic::new(String::new);
 
@@ -303,6 +309,11 @@ pub static V2_EVENT_TX: OnceLock<
 /// LcRegistry 本体存于 thread_local!（FluentBundle !Send，无法进 static）。
 pub static LANG_VERSION: AtomStatic<u64> = AtomStatic::new(|| 0);
 pub static WORKFLOW_SNAPSHOT: AtomStatic<Option<WorkflowSnapshot>> = AtomStatic::new(|| None);
+
+/// Mouse Capture 开关状态（初始为 true 因 entry.rs 启动时发送 EnableMouseCapture）。
+/// 通过 `/localpaste` 命令或 `Ctrl+P` 快捷键切换。
+/// 关闭后可选中文字复制到本地剪贴板（SSH 远程场景），代价是 TUI 鼠标交互不可用。
+pub static MOUSE_CAPTURE_ENABLED: AtomStatic<bool> = AtomStatic::new(|| true);
 
 pub static ACP_COMMANDS: AtomStatic<Vec<String>> = AtomStatic::new(Vec::new);
 pub static SKILL_NAMES: AtomStatic<Vec<String>> = AtomStatic::new(Vec::new);

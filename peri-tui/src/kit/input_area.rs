@@ -33,15 +33,17 @@ use crate::i18n;
 use crate::kit::acp_types::AcpEventWithEpoch;
 use crate::kit::atoms::PredictionState;
 use crate::kit::atoms::{
-    ACP_STATE, ACTIVE_PANEL, AT_MENTION_ACTIVE, AVAILABLE_SLASH_COMMANDS, FILE_LIST,
-    INPUT_AREA_ESC_PREFIX, INPUT_BUFFER, LANG_VERSION, LOCAL_EVENT_TX, MENTION_PREFIX,
-    MENTION_SELECTED_INDEX, POPUP_KIND, PREDICTION, SKILL_NAMES, SLASH_HINT_ACTIVE, SLASH_PREFIX,
-    SLASH_SELECTED_INDEX, SUBMIT_TX, WIZARD_ACTIVE,
+    ACP_STATE, ACTIVE_PANEL, AT_MENTION_ACTIVE, AVAILABLE_SLASH_COMMANDS,
+    INPUT_AREA_ESC_PREFIX, INPUT_BUFFER, LANG_VERSION, LOCAL_EVENT_TX, MENTION_BROWSE_PATH,
+    MENTION_DIR_ENTRIES, MENTION_PREFIX, MENTION_SELECTED_INDEX, POPUP_KIND, PREDICTION,
+    SERVICE_SNAPSHOT, SKILL_NAMES, SLASH_HINT_ACTIVE, SLASH_PREFIX, SLASH_SELECTED_INDEX, SUBMIT_TX,
+    WIZARD_ACTIVE,
 };
 use crate::kit::focus_router::input_accepts_key;
 use crate::kit::input_history::{history_down, history_up, push_history, reset_history_cursor};
 use crate::kit::mention_popup::MentionPopup;
 use crate::kit::panel_registry::{PANELS, open_panel, panel_description, panel_for_slash_command};
+use crate::kit::service_snapshot::scan_directory_single_level;
 use crate::kit::slash_completion::{SlashActionKind, SlashCompletion, SlashCompletionItem};
 use crate::kit::submit_request::{SessionControlRequest, SubmitRequest, parse_submit_request};
 use fluent_bundle::FluentValue;
@@ -627,7 +629,15 @@ pub fn InputArea(props: &InputAreaProps, mut hooks: Hooks) -> impl Into<AnyEleme
     } else {
         0
     };
-    // 只在 mention 激活时读 FILE_LIST + 过滤——非激活态跳过 200+ 文件名的 atom 读和分配
+    // 只在 mention 激活时读 MENTION_DIR_ENTRIES + 过滤——非激活态跳过 atom 读和分配
+    // 提取 filter 部分传给 popup（不含 browse_path），避免 popup 内 fuzzy_match
+    // 把 browse_path（如 "src/"）当搜索词误过滤掉 ".." 等条目
+    let mention_filter = if mention_active {
+        let (_browse, filter) = parse_mention_prefix(&mention_prefix);
+        filter
+    } else {
+        String::new()
+    };
     let mention_items = if mention_active {
         filter_files_for_mention(&mention_prefix)
     } else {
@@ -700,12 +710,46 @@ pub fn InputArea(props: &InputAreaProps, mut hooks: Hooks) -> impl Into<AnyEleme
             } }
             { if !hidden && mention_active {
                 element!(MentionPopup(
-                    prefix: mention_prefix.clone(),
+                    prefix: mention_filter.clone(),
                     items: mention_items.clone(),
                     on_select: Arc::new(Mutex::new(Handler::from(move |replacement: String| {
                         let mut editor = mention_select_state.write();
-                        replace_last_mention(&mut editor, &replacement);
-                        reset_mention_popup();
+
+                        if replacement == ".." {
+                            // ── 返回上级目录 ──
+                            let current = MENTION_BROWSE_PATH.state().read().clone();
+                            let trimmed = current.trim_end_matches('/');
+                            let parent = if let Some(idx) = trimmed.rfind('/') {
+                                trimmed[..=idx].to_string()
+                            } else {
+                                String::new()
+                            };
+                            // 替换文本为 @parent（如 "src/components/" → "src/"）
+                            replace_last_mention(&mut editor, &parent);
+                            let cwd = SERVICE_SNAPSHOT.state().read().cwd.clone();
+                            let entries = scan_directory_single_level(
+                                &std::path::Path::new(&cwd), &parent);
+                            *MENTION_BROWSE_PATH.state().write() = parent.clone();
+                            *MENTION_DIR_ENTRIES.state().write() = entries;
+                            *MENTION_PREFIX.state().write() = parent;
+                            *MENTION_SELECTED_INDEX.state().write() = 0;
+                            // AT_MENTION_ACTIVE 保持 true
+                        } else if replacement.ends_with('/') {
+                            // ── 进入子目录 ──
+                            replace_last_mention(&mut editor, &replacement);
+                            let cwd = SERVICE_SNAPSHOT.state().read().cwd.clone();
+                            let entries = scan_directory_single_level(
+                                &std::path::Path::new(&cwd), &replacement);
+                            *MENTION_BROWSE_PATH.state().write() = replacement.clone();
+                            *MENTION_DIR_ENTRIES.state().write() = entries;
+                            *MENTION_PREFIX.state().write() = replacement;
+                            *MENTION_SELECTED_INDEX.state().write() = 0;
+                            // AT_MENTION_ACTIVE 保持 true
+                        } else {
+                            // ── 选中文件：插入路径并关闭弹窗 ──
+                            replace_last_mention(&mut editor, &replacement);
+                            reset_mention_popup();
+                        }
                     }))),
                     on_cancel: Arc::new(Mutex::new(Handler::from(|_: ()| {
                         reset_mention_popup();
@@ -878,6 +922,8 @@ fn exit_history_mode_if_active() {
 fn reset_mention_popup() {
     *AT_MENTION_ACTIVE.state().write() = false;
     MENTION_PREFIX.state().write().clear();
+    MENTION_BROWSE_PATH.state().write().clear();
+    MENTION_DIR_ENTRIES.state().write().clear();
     *MENTION_SELECTED_INDEX.state().write() = 0;
 }
 
@@ -977,31 +1023,65 @@ fn get_cached_slash_items() -> Vec<SlashCompletionItem> {
     slash_items_cache().read().clone()
 }
 
-/// 从 `FILE_LIST` atom 读出 cwd 文件列表，按 `prefix` 过滤，最多 20 条。
+/// 从 `MENTION_DIR_ENTRIES` atom 读出当前浏览目录的内容，按 `prefix` 过滤，最多 20 条。
 ///
-/// 大小写不敏感的子串匹配——这样 `@auth` 能匹配 `auth.rs` / `oauth.rs` /
-/// `authenticated.md` 等。结果按"prefix 开头优先"排序，提升命中率。
+/// prefix 由 `parse_mention_prefix` 解析出 (browse_path, filter)，此处只用 filter 做
+/// 大小写不敏感子串匹配。`filter` 为空时返回全部条目，目录条目（以 `/` 结尾）正常参与匹配。
 fn filter_files_for_mention(prefix: &str) -> Vec<String> {
-    let files = FILE_LIST.state().read().clone();
-    if prefix.is_empty() {
-        return files.into_iter().take(20).collect();
+    let entries = MENTION_DIR_ENTRIES.state().read().clone();
+    let (_browse_path, filter) = parse_mention_prefix(prefix);
+    if filter.is_empty() {
+        return entries.into_iter().take(20).collect();
     }
-    let prefix_lower = prefix.to_lowercase();
-    let mut matches: Vec<String> = files
+    let filter_lower = filter.to_lowercase();
+    let mut matches: Vec<String> = entries
         .iter()
-        .filter(|f| f.to_lowercase().contains(&prefix_lower))
+        .filter(|e| {
+            // 子目录的 / 尾缀不应干扰匹配：匹配"comp"时应匹配"components/"
+            let name = e.trim_end_matches('/');
+            name.to_lowercase().contains(&filter_lower)
+        })
         .cloned()
         .collect();
-    // prefix 开头的优先
-    matches.sort_by_key(|f| !f.to_lowercase().starts_with(&prefix_lower));
+    // filter 开头优先
+    matches.sort_by_key(|e| {
+        let name = e.trim_end_matches('/');
+        !name.to_lowercase().starts_with(&filter_lower)
+    });
     matches.truncate(20);
     matches
+}
+
+/// 解析 @mention prefix，返回 (browse_path, filter)。
+///
+/// - `"src/main"` → `("src/", "main")` — 浏览 `src/`，过滤 `"main"`
+/// - `"src/"`    → `("src/", "")`     — 浏览 `src/`，无过滤
+/// - `"main"`    → `("", "main")`     — 浏览 cwd，过滤 `"main"`
+/// - `""`        → `("", "")`         — 浏览 cwd，无过滤
+fn parse_mention_prefix(prefix: &str) -> (String, String) {
+    if prefix.is_empty() {
+        return (String::new(), String::new());
+    }
+    // 末尾 / 表示纯导航（进入目录，无过滤）
+    if prefix.ends_with('/') {
+        return (prefix.to_string(), String::new());
+    }
+    // 含 / → 前为 browse_path（含尾部 /），后为 filter
+    if let Some(last_slash) = prefix.rfind('/') {
+        let browse = prefix[..=last_slash].to_string();
+        let filter = prefix[last_slash + 1..].to_string();
+        (browse, filter)
+    } else {
+        // 无 / → 纯 filter，browse_path 不变
+        (String::new(), prefix.to_string())
+    }
 }
 
 /// 根据 editor 当前文本和光标更新 @mention / slash 提示状态。
 ///
 /// - `/` token：参考 peri-main，向光标前回溯最近的 `/`，要求 `/` 前为空白或行首。
 /// - `@` 在最近词中：开启 @mention，prefix = @ 之后的字符。
+///   当 prefix 指示的 browse_path 变化时自动触发目录扫描。
 fn update_popup_prefix(state: &TextAreaState) {
     let cursor_byte = state.cursor_byte();
     if let Some((prefix, _)) = detect_slash_token(&state.text, cursor_byte) {
@@ -1015,17 +1095,34 @@ fn update_popup_prefix(state: &TextAreaState) {
     let before_cursor = &state.text[..cursor_byte];
     let mention_active_now = if let Some(at_idx) = before_cursor.rfind('@') {
         let after = &before_cursor[at_idx + 1..];
-        !after.is_empty() && !after.contains(char::is_whitespace) && after != "@"
+        // 允许 @ 后无字符：展示 cwd 所有文件列表
+        // after 含空白或 @ 自身时关闭弹窗
+        !after.contains(char::is_whitespace) && after != "@"
     } else {
         false
     };
     *AT_MENTION_ACTIVE.state().write() = mention_active_now;
     if mention_active_now {
         if let Some(at_idx) = before_cursor.rfind('@') {
-            *MENTION_PREFIX.state().write() = before_cursor[at_idx + 1..].to_string();
+            let prefix = before_cursor[at_idx + 1..].to_string();
+            *MENTION_PREFIX.state().write() = prefix.clone();
+
+            // 解析 browse_path，变化时触发目录扫描
+            let (browse_path, _filter) = parse_mention_prefix(&prefix);
+            let current_browse = MENTION_BROWSE_PATH.state().read().clone();
+            let entries_empty = MENTION_DIR_ENTRIES.state().read().is_empty();
+            if browse_path != current_browse || entries_empty {
+                *MENTION_BROWSE_PATH.state().write() = browse_path.clone();
+                let cwd = SERVICE_SNAPSHOT.state().read().cwd.clone();
+                let entries = scan_directory_single_level(&std::path::Path::new(&cwd), &browse_path);
+                *MENTION_DIR_ENTRIES.state().write() = entries;
+                *MENTION_SELECTED_INDEX.state().write() = 0;
+            }
         }
     } else {
         MENTION_PREFIX.state().write().clear();
+        MENTION_BROWSE_PATH.state().write().clear();
+        MENTION_DIR_ENTRIES.state().write().clear();
     }
 }
 

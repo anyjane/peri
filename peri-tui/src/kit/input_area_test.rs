@@ -2,7 +2,7 @@
 
 use super::*;
 use crate::app::panel_types::PanelKind;
-use crate::kit::atoms::{VIEW_MODELS, ViewModelsSnapshot};
+use crate::kit::atoms::{MENTION_DIR_ENTRIES, VIEW_MODELS, ViewModelsSnapshot};
 use serial_test::serial;
 
 #[test]
@@ -256,17 +256,14 @@ fn test_submit_text_loading_clear_shows_notification_without_history_or_buffer()
     assert!(INPUT_BUFFER.state().read().is_empty());
     assert!(crate::kit::atoms::NOTIFICATION.state().read().is_some());
 }
+/// C2 回归测试：filter_files_for_mention 读取 MENTION_DIR_ENTRIES，
+/// 空 prefix 返回前 20 条。
 #[test]
 #[serial]
 fn test_filter_files_empty_prefix_returns_top_20() {
     crate::kit::atoms::init_atoms();
     // 写 25 个文件
-    {
-        let state = FILE_LIST.state();
-        let mut list = state.write();
-        *list = (0..25).map(|i| format!("file{i}.rs")).collect();
-        list.sort();
-    }
+    *MENTION_DIR_ENTRIES.state().write() = (0..25).map(|i| format!("file{i}.rs")).collect();
     let result = filter_files_for_mention("");
     assert_eq!(result.len(), 20);
 }
@@ -276,7 +273,7 @@ fn test_filter_files_empty_prefix_returns_top_20() {
 #[serial]
 fn test_filter_files_substring_case_insensitive() {
     crate::kit::atoms::init_atoms();
-    *FILE_LIST.state().write() = vec![
+    *MENTION_DIR_ENTRIES.state().write() = vec![
         "auth.rs".into(),
         "oauth.rs".into(),
         "OAUTH.md".into(),
@@ -295,7 +292,7 @@ fn test_filter_files_substring_case_insensitive() {
 #[serial]
 fn test_filter_files_prefix_start_priority() {
     crate::kit::atoms::init_atoms();
-    *FILE_LIST.state().write() = vec![
+    *MENTION_DIR_ENTRIES.state().write() = vec![
         "myauth.rs".into(), // 子串匹配
         "auth.rs".into(),   // 开头匹配，应优先
         "oauth.rs".into(),  // 子串匹配
@@ -326,6 +323,65 @@ fn test_exit_history_mode_helper_resets_index_and_keeps_draft_unused() {
     // 非历史模式调用应为 no-op，不 panic。
     exit_history_mode_if_active();
     assert!(INPUT_HISTORY_INDEX.state().read().is_none());
+}
+
+/// C3: parse_mention_prefix 纯函数测试——覆盖各种边界情况。
+#[test]
+fn test_parse_mention_prefix_empty() {
+    let (browse, filter) = parse_mention_prefix("");
+    assert_eq!(browse, "");
+    assert_eq!(filter, "");
+}
+
+#[test]
+fn test_parse_mention_prefix_no_slash() {
+    let (browse, filter) = parse_mention_prefix("main");
+    assert_eq!(browse, "");
+    assert_eq!(filter, "main");
+}
+
+#[test]
+fn test_parse_mention_prefix_with_path() {
+    let (browse, filter) = parse_mention_prefix("src/main");
+    assert_eq!(browse, "src/");
+    assert_eq!(filter, "main");
+}
+
+#[test]
+fn test_parse_mention_prefix_trailing_slash() {
+    let (browse, filter) = parse_mention_prefix("src/components/");
+    assert_eq!(browse, "src/components/");
+    assert_eq!(filter, "");
+}
+
+#[test]
+fn test_parse_mention_prefix_deep_path() {
+    let (browse, filter) = parse_mention_prefix("very/deep/path/file");
+    assert_eq!(browse, "very/deep/path/");
+    assert_eq!(filter, "file");
+}
+
+#[test]
+fn test_parse_mention_prefix_slash_only() {
+    let (browse, filter) = parse_mention_prefix("/");
+    assert_eq!(browse, "/");
+    assert_eq!(filter, "");
+}
+
+/// C3: filter_files_for_mention 过滤时目录 / 尾缀不干扰子串匹配。
+#[test]
+#[serial]
+fn test_filter_files_mention_dir_trailing_slash_dont_interfere() {
+    crate::kit::atoms::init_atoms();
+    *MENTION_DIR_ENTRIES.state().write() = vec![
+        "components/".into(),
+        "comp_main.rs".into(),
+        "other.rs".into(),
+    ];
+    // 匹配 "comp" 时应同时匹配目录和文件
+    let result = filter_files_for_mention("comp");
+    assert!(result.contains(&"components/".to_string()), "目录 / 尾缀不应干扰匹配");
+    assert!(result.contains(&"comp_main.rs".to_string()));
 }
 
 /// L13：粘贴分支应清空 slash/mention 激活态而非重新检测。

@@ -28,6 +28,9 @@ pub enum ViewActionRequest {
     ExportText(ExportMode),
     /// /exit 命令：退出程序。
     Exit,
+    /// /localpaste 命令：切换 Mouse Capture 开关。
+    /// 关闭后可选中文字复制到本地剪贴板（SSH 场景），代价是 TUI 鼠标交互不可用。
+    ToggleLocalPaste,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -97,6 +100,7 @@ fn parse_view_action(command: &str, input: &str) -> Option<ViewActionRequest> {
         "/mode" => Some(ViewActionRequest::CyclePermissionMode),
         "/debug-export-text" => Some(ViewActionRequest::ExportText(parse_export_mode(input))),
         "/exit" | "/quit" => Some(ViewActionRequest::Exit),
+        "/localpaste" | "/lp" => Some(ViewActionRequest::ToggleLocalPaste),
         _ => None,
     }
 }

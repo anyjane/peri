@@ -139,4 +139,12 @@ fn test_parse_submit_request_matches_view_actions() {
         parse_submit_request("/quit"),
         Some(SubmitRequest::ViewAction(ViewActionRequest::Exit))
     );
+    assert_eq!(
+        parse_submit_request("/localpaste"),
+        Some(SubmitRequest::ViewAction(ViewActionRequest::ToggleLocalPaste))
+    );
+    assert_eq!(
+        parse_submit_request("/lp"),
+        Some(SubmitRequest::ViewAction(ViewActionRequest::ToggleLocalPaste))
+    );
 }

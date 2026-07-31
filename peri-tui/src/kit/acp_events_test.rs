@@ -555,14 +555,15 @@ fn test_multi_turn_reasoning_preserved_in_committed() {
     );
     dispatch_and_notify(&mut state, &AcpEventData::TurnDone);
 
-    // 验证 committed 有 4 个 VM：User1, Assistant1, User2, Assistant2
+    // 验证 committed 有 6 个 VM：User1, Assistant1, TurnDivider1, User2, Assistant2, TurnDivider2
     assert_eq!(
         state.committed.len(),
-        4,
-        "committed 应有 User1 + Assistant1 + User2 + Assistant2 = 4 个 VM"
+        6,
+        "committed 应有 User1 + Assistant1 + TurnDivider1 + User2 + Assistant2 + TurnDivider2 = 6 个 VM, actual: {:#?}",
+        state.committed,
     );
 
-    // Turn 1 Assistant 应有 reasoning
+    // Turn 1 Assistant 应有 reasoning；TurnDivider 在 Assistant 之后
     let user1 = &state.committed[0];
     assert!(
         matches!(user1, TuiRenderUnit::TuiUserBubble(_)),
@@ -575,26 +576,38 @@ fn test_multi_turn_reasoning_preserved_in_committed() {
         }
         other => panic!("expected TuiAssistantBubble at [1], got {other:?}"),
     }
+    // [2] 是 TurnDivider（内容为"第一个问题"）
+    assert!(
+        matches!(&state.committed[2], TuiRenderUnit::TuiTurnDivider(d) if d.content == "第一个问题"),
+        "committed[2] 应为 TuiTurnDivider(content='第一个问题')，实际是 {:#?}",
+        state.committed[2],
+    );
 
-    // Turn 2 Assistant 应有 reasoning
-    let user2 = &state.committed[2];
+    // Turn 2 Assistant 应有 reasoning；TurnDivider 在 Assistant 之后
+    let user2 = &state.committed[3];
     assert!(
         matches!(user2, TuiRenderUnit::TuiUserBubble(_)),
-        "committed[2] 应为 TuiUserBubble，实际是 {user2:?}"
+        "committed[3] 应为 TuiUserBubble，实际是 {user2:?}"
     );
-    match &state.committed[3] {
+    match &state.committed[4] {
         TuiRenderUnit::TuiAssistantBubble(d) => {
             assert!(d.reasoning.is_some(), "Turn 2 Assistant 应有 reasoning 块");
             assert_eq!(d.reasoning.as_ref().unwrap().text, "Turn 2 的思考内容");
         }
-        other => panic!("expected TuiAssistantBubble at [3], got {other:?}"),
+        other => panic!("expected TuiAssistantBubble at [4], got {other:?}"),
     }
+    // [5] 是 TurnDivider（内容为"第二个问题"）
+    assert!(
+        matches!(&state.committed[5], TuiRenderUnit::TuiTurnDivider(d) if d.content == "第二个问题"),
+        "committed[5] 应为 TuiTurnDivider(content='第二个问题')，实际是 {:#?}",
+        state.committed[5],
+    );
 
     // 验证 VIEW_MODELS snapshot
     let snapshot = VIEW_MODELS.state().read().clone();
-    assert_eq!(snapshot.items.len(), 4);
+    assert_eq!(snapshot.items.len(), 6);
 
-    // Turn 1 reasoning 应折叠（collapsed = true）——中间块
+    // Turn 1 reasoning 应折叠（collapsed = true）——snapshot 中@[1] 是 Assistant1
     match &snapshot.items[1] {
         TuiRenderUnit::TuiAssistantBubble(d) => {
             let r = d.reasoning.as_ref().unwrap();
@@ -603,8 +616,8 @@ fn test_multi_turn_reasoning_preserved_in_committed() {
         other => panic!("expected TuiAssistantBubble at snapshot[1], got {other:?}"),
     }
 
-    // Turn 2 reasoning 应展开（collapsed = false）——最后一个
-    match &snapshot.items[3] {
+    // Turn 2 reasoning 应展开（collapsed = false）——snapshot 中最后一个 Assistant@[4]
+    match &snapshot.items[4] {
         TuiRenderUnit::TuiAssistantBubble(d) => {
             let r = d.reasoning.as_ref().unwrap();
             assert!(

@@ -380,6 +380,132 @@ fn push_rel_path(out: &mut Vec<String>, path: &std::path::Path, root: &std::path
     }
 }
 
+/// 按需扫单层目录（深度=1），返回文件 + 子目录的相对路径列表。
+///
+/// 子目录以 `/` 结尾，便于 @mention 弹窗区分文件和目录。返回路径为完整相对路径
+/// （如 `"src/main.rs"`、`"src/components/"`），可直接用于插入操作。
+/// 不在 cwd 层时，第一项为 `..`（上级目录导航）。
+/// 最多 500 条。
+pub(crate) fn scan_directory_single_level(root: &std::path::Path, rel_path: &str) -> Vec<String> {
+    const MAX_FILES: usize = 500;
+    const IGNORED_DIRS: &[&str] = &[
+        ".git",
+        ".hg",
+        ".svn",
+        "node_modules",
+        "target",
+        "dist",
+        "build",
+        "__pycache__",
+        ".next",
+        ".nuxt",
+        ".venv",
+        "venv",
+        ".cache",
+        ".idea",
+        ".vscode",
+        ".gradle",
+        ".maven",
+        ".cargo",
+        ".rust-analyzer",
+        ".ruff_cache",
+        ".pytest_cache",
+        "coverage",
+        "out",
+        "bin",
+        "obj",
+        ".terraform",
+        ".serverless",
+        ".aws",
+        ".kube",
+    ];
+
+    let target = if rel_path.is_empty() {
+        root.to_path_buf()
+    } else {
+        root.join(rel_path.trim_end_matches('/'))
+    };
+
+    // ══ 路径遍历守卫：确保 target 在 root 之下 ══
+    let root_canonical = root.canonicalize().unwrap_or_else(|_| root.to_path_buf());
+    let target_canonical = target.canonicalize().unwrap_or_else(|_| target.clone());
+    if !target_canonical.starts_with(&root_canonical) {
+        warn!(
+            root = %root_canonical.display(),
+            target = %target_canonical.display(),
+            "scan_directory_single_level: path traversal blocked"
+        );
+        return vec!["..".to_string()];
+    }
+
+    let mut out: Vec<String> = Vec::new();
+
+    // 不在 cwd 时加 .. 导航条目
+    if !rel_path.trim_end_matches('/').is_empty() {
+        out.push("..".to_string());
+    }
+
+    let _start = std::time::Instant::now();
+    let dir_entries = match std::fs::read_dir(&target) {
+        Ok(it) => it,
+        Err(e) => {
+            warn!(
+                path = %target.display(),
+                error = %e,
+                "scan_directory_single_level: read_dir failed"
+            );
+            return out;
+        }
+    };
+
+    let mut dirs: Vec<String> = Vec::new();
+    let mut files: Vec<String> = Vec::new();
+
+    // 构建前缀：rel_path 非空时，前缀为 "rel_path/"（如 "src/"）
+    let prefix = if rel_path.trim_end_matches('/').is_empty() {
+        String::new()
+    } else {
+        format!("{}/", rel_path.trim_end_matches('/'))
+    };
+
+    for entry in dir_entries.flatten() {
+        if dirs.len() + files.len() >= MAX_FILES {
+            break;
+        }
+        let path = entry.path();
+        let file_name = match entry.file_name().into_string() {
+            Ok(s) => s,
+            Err(_) => continue,
+        };
+
+        if path.is_dir() {
+            if IGNORED_DIRS.contains(&file_name.as_str()) {
+                continue;
+            }
+            dirs.push(format!("{}{}/", prefix, file_name));
+        } else {
+            files.push(format!("{}{}", prefix, file_name));
+        }
+    }
+
+    dirs.sort();
+    files.sort();
+    out.extend(dirs);
+    out.extend(files);
+
+    let elapsed = _start.elapsed();
+    if elapsed > std::time::Duration::from_millis(50) {
+        warn!(
+            path = %target.display(),
+            elapsed_ms = elapsed.as_millis(),
+            entries = out.len(),
+            "scan_directory_single_level: slow scan"
+        );
+    }
+
+    out
+}
+
 /// PermissionMode → 稳定小写字符串（用于 UI 显示 + atom 存储）。
 ///
 /// `Default` 在 status bar 历史上显示为空字符串，但 atom 化后需要明确语义，

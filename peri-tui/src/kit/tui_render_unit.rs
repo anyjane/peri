@@ -44,6 +44,7 @@ pub enum TuiRenderUnit {
     TuiSubAgentGroup(TuiSubAgentGroup),
     TuiCollapsedGroup(TuiCollapsedGroup),
     TuiDivider(TuiDivider),
+    TuiTurnDivider(TuiTurnDivider),
     TuiAskUserBlock(TuiAskUserBlock),
 }
 
@@ -59,6 +60,7 @@ impl TuiRenderUnit {
             Self::TuiSubAgentGroup(d) => d.content_hash,
             Self::TuiCollapsedGroup(d) => d.content_hash,
             Self::TuiDivider(d) => d.content_hash,
+            Self::TuiTurnDivider(d) => d.content_hash,
             Self::TuiAskUserBlock(d) => d.content_hash,
         }
     }
@@ -269,6 +271,18 @@ pub struct TuiDivider {
 }
 
 tui_impl_partial_eq!(TuiDivider: label);
+
+/// Turn-end divider: shows previous user input with visual separator.
+/// Injected by `handle_turn_done` after flushing current turn.
+#[derive(Debug, Clone)]
+pub struct TuiTurnDivider {
+    /// Previous turn's user input (truncated to 64 chars).
+    pub content: String,
+    /// 内容哈希——rebuild 时用于检测是否需重新渲染
+    pub content_hash: u64,
+}
+
+tui_impl_partial_eq!(TuiTurnDivider: content);
 
 /// AskUser question-answer block — rendered after user responds to AskUserQuestion tool.
 #[derive(Debug, Clone)]

@@ -12,7 +12,10 @@
 //! | Esc    | 关闭 popup / 面板 / mention / slash |
 
 use ratatui_kit::{
-    crossterm::event::{Event, KeyCode, KeyEventKind},
+    crossterm::{
+        event::{DisableMouseCapture, EnableMouseCapture, Event, KeyCode, KeyEventKind},
+        execute,
+    },
     prelude::*,
 };
 
@@ -20,9 +23,11 @@ use peri_middlewares::hitl::PermissionMode;
 
 use super::atoms::{
     ACP_STATE, CANCEL_TX, INPUT_AREA_ESC_PREFIX, LAST_CTRL_C_PROCESSED, LAST_ESC_TIME,
-    MODE_HIGHLIGHT_UNTIL, MODEL_HIGHLIGHT_UNTIL, NOTIFICATION, PERMISSION_MODE_HANDLE,
-    PROVIDER_HIGHLIGHT_UNTIL, QUIT_PENDING_SINCE, REWIND_PREVIEW, SERVICE_SNAPSHOT,
+    MODE_HIGHLIGHT_UNTIL, MODEL_HIGHLIGHT_UNTIL, MOUSE_CAPTURE_ENABLED, NOTIFICATION,
+    PERMISSION_MODE_HANDLE, PROVIDER_HIGHLIGHT_UNTIL, QUIT_PENDING_SINCE, REWIND_PREVIEW,
+    RENDER_HEARTBEAT, SERVICE_SNAPSHOT,
 };
+use std::time::{Duration, Instant};
 use crate::app::panel_types::PanelKind;
 use crate::i18n;
 use crate::kit::ask_user_action::AskUserResponseAction;
@@ -66,6 +71,40 @@ fn determine_ctrl_c_action(
             Some(_) => CtrlCAction::FirstQuit,
         }
     }
+}
+
+/// 切换 Mouse Capture 开关状态。
+///
+/// 执行 `EnableMouseCapture` / `DisableMouseCapture`，
+/// 更新 `MOUSE_CAPTURE_ENABLED` atom，写入 Notification。
+/// 返回 true 表示成功，false 表示终端不支持切换。
+pub(crate) fn toggle_mouse_capture() -> bool {
+    let current = *MOUSE_CAPTURE_ENABLED.state().read();
+    let new_state = !current;
+    let result = if new_state {
+        execute!(std::io::stdout(), EnableMouseCapture)
+    } else {
+        execute!(std::io::stdout(), DisableMouseCapture)
+    };
+    if result.is_err() {
+        *NOTIFICATION.state().write() = Some(Notification {
+            message: i18n::tr("localpaste-toggle-failed"),
+            until: Instant::now() + Duration::from_secs(3),
+        });
+        return false;
+    }
+    *MOUSE_CAPTURE_ENABLED.state().write() = new_state;
+    let msg = if new_state {
+        i18n::tr("localpaste-enabled")
+    } else {
+        i18n::tr("localpaste-disabled")
+    };
+    *NOTIFICATION.state().write() = Some(Notification {
+        message: msg,
+        until: Instant::now() + Duration::from_secs(5),
+    });
+    RENDER_HEARTBEAT.set(RENDER_HEARTBEAT.get().wrapping_add(1));
+    true
 }
 
 /// Global Layer: 不可阻断的快捷键。
@@ -133,6 +172,10 @@ pub fn register_global_handlers(hooks: &mut Hooks, mut exit: Handler<'static, ()
             Some(GlobalShortcut::CycleProvider) => {
                 *PROVIDER_HIGHLIGHT_UNTIL.state().write() =
                     Some(std::time::Instant::now() + std::time::Duration::from_secs(2));
+                EventResult::Consumed
+            }
+            Some(GlobalShortcut::ToggleLocalPaste) => {
+                toggle_mouse_capture();
                 EventResult::Consumed
             }
             _ => EventResult::Ignored,
