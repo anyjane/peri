@@ -15,6 +15,7 @@ pub mod atoms;
 pub mod bg_task_area;
 pub mod entry;
 pub mod event_handlers;
+pub mod find_file;
 pub mod focus_router;
 pub mod hitl_response;
 pub mod inline_nav;

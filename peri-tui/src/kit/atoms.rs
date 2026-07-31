@@ -248,6 +248,9 @@ pub static INPUT_RESTORE_TEXT: std::sync::OnceLock<parking_lot::Mutex<Option<Str
     std::sync::OnceLock::new();
 
 pub static FILE_LIST: AtomStatic<Vec<String>> = AtomStatic::new(Vec::new);
+/// `$` 全量递归扫描结果（相对 cwd 的 POSIX 路径）。
+/// 由 find_file::scan_cwd_files_recursive 后台线程写入，find_file::filter_find_file_list 读取。
+pub static FIND_FILE_LIST: AtomStatic<Vec<String>> = AtomStatic::new(Vec::new);
 /// @mention 当前浏览的目录路径（相对 cwd，空串 = cwd，无尾部 /）。
 /// 由 update_popup_prefix / popup on_select 写入，filter_files_for_mention 读取。
 pub static MENTION_BROWSE_PATH: AtomStatic<String> = AtomStatic::new(String::new);
