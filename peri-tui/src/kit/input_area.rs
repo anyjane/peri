@@ -176,13 +176,15 @@ pub fn InputArea(props: &InputAreaProps, mut hooks: Hooks) -> impl Into<AnyEleme
                     INPUT_AREA_ESC_PREFIX.set(false);
                 }
 
-                // 当前是否激活了 @mention / slash（激活时方向键给 popup 用）
+                // 当前是否激活了 @mention / slash / $（激活时方向键给 popup 用）
                 let mention_active = *AT_MENTION_ACTIVE.state().read();
                 let slash_active = *SLASH_HINT_ACTIVE.state().read();
+                let dollar_active = *DOLLAR_ACTIVE.state().read();
+                let popup_active = mention_active || slash_active || dollar_active;
 
                 let result = match key.code {
                     // ── 提交 ──（仅在不激活 popup 时按 Enter 提交）
-                    KeyCode::Enter if !is_shift && !is_alt && !mention_active && !slash_active => {
+                    KeyCode::Enter if !is_shift && !is_alt && !popup_active => {
                         let mut s = state.write();
                         let submitted = s.take_text();
                         drop(s);
@@ -196,7 +198,7 @@ pub fn InputArea(props: &InputAreaProps, mut hooks: Hooks) -> impl Into<AnyEleme
                     }
 
                     // Shift/Alt+Enter：换行（多行 buffer）
-                    KeyCode::Enter if (is_shift || is_alt) && !mention_active && !slash_active => {
+                    KeyCode::Enter if (is_shift || is_alt) && !popup_active => {
                         state.write().insert_char('\n');
                         EventResult::Consumed
                     }
@@ -215,30 +217,30 @@ pub fn InputArea(props: &InputAreaProps, mut hooks: Hooks) -> impl Into<AnyEleme
                         reset_dollar_popup();
                         EventResult::Consumed
                     }
-                    KeyCode::Char('a') if is_ctrl && !mention_active && !slash_active => {
+                    KeyCode::Char('a') if is_ctrl && !popup_active => {
                         state.write().cursor_line_home();
                         EventResult::Consumed
                     }
-                    KeyCode::Char('e') if is_ctrl && !mention_active && !slash_active => {
+                    KeyCode::Char('e') if is_ctrl && !popup_active => {
                         state.write().cursor_line_end();
                         EventResult::Consumed
                     }
-                    KeyCode::Char('b') if is_ctrl && !mention_active && !slash_active => {
+                    KeyCode::Char('b') if is_ctrl && !popup_active => {
                         state.write().cursor_left();
                         EventResult::Consumed
                     }
-                    KeyCode::Char('f') if is_ctrl && !mention_active && !slash_active => {
+                    KeyCode::Char('f') if is_ctrl && !popup_active => {
                         state.write().cursor_right();
                         EventResult::Consumed
                     }
-                    KeyCode::Char('h') if is_ctrl && !mention_active && !slash_active => {
+                    KeyCode::Char('h') if is_ctrl && !popup_active => {
                         exit_history_mode_if_active();
                         let mut s = state.write();
                         s.backspace();
                         update_popup_prefix(&s);
                         EventResult::Consumed
                     }
-                    KeyCode::Char('d') if is_ctrl && !mention_active && !slash_active => {
+                    KeyCode::Char('d') if is_ctrl && !popup_active => {
                         exit_history_mode_if_active();
                         let mut s = state.write();
                         s.delete_forward();
@@ -246,7 +248,7 @@ pub fn InputArea(props: &InputAreaProps, mut hooks: Hooks) -> impl Into<AnyEleme
                         EventResult::Consumed
                     }
                     KeyCode::Char('z')
-                        if is_ctrl && !is_alt && !mention_active && !slash_active =>
+                        if is_ctrl && !is_alt && !popup_active =>
                     {
                         exit_history_mode_if_active();
                         let mut s = state.write();
@@ -255,7 +257,7 @@ pub fn InputArea(props: &InputAreaProps, mut hooks: Hooks) -> impl Into<AnyEleme
                         EventResult::Consumed
                     }
                     KeyCode::Char('r')
-                        if is_ctrl && !is_alt && !mention_active && !slash_active =>
+                        if is_ctrl && !is_alt && !popup_active =>
                     {
                         exit_history_mode_if_active();
                         let mut s = state.write();
@@ -264,7 +266,7 @@ pub fn InputArea(props: &InputAreaProps, mut hooks: Hooks) -> impl Into<AnyEleme
                         EventResult::Consumed
                     }
                     KeyCode::Char('y')
-                        if is_ctrl && !is_alt && !mention_active && !slash_active =>
+                        if is_ctrl && !is_alt && !popup_active =>
                     {
                         exit_history_mode_if_active();
                         let mut s = state.write();
@@ -273,18 +275,18 @@ pub fn InputArea(props: &InputAreaProps, mut hooks: Hooks) -> impl Into<AnyEleme
                         EventResult::Consumed
                     }
                     KeyCode::Char('b')
-                        if is_alt && !is_ctrl && !mention_active && !slash_active =>
+                        if is_alt && !is_ctrl && !popup_active =>
                     {
                         state.write().cursor_word_left();
                         EventResult::Consumed
                     }
                     KeyCode::Char('f')
-                        if is_alt && !is_ctrl && !mention_active && !slash_active =>
+                        if is_alt && !is_ctrl && !popup_active =>
                     {
                         state.write().cursor_word_right();
                         EventResult::Consumed
                     }
-                    KeyCode::Backspace if !mention_active && !slash_active => {
+                    KeyCode::Backspace if !popup_active => {
                         exit_history_mode_if_active();
                         let mut s = state.write();
                         if is_alt {
@@ -306,7 +308,7 @@ pub fn InputArea(props: &InputAreaProps, mut hooks: Hooks) -> impl Into<AnyEleme
                         update_popup_prefix(&s);
                         EventResult::Consumed
                     }
-                    KeyCode::Delete if !mention_active && !slash_active => {
+                    KeyCode::Delete if !popup_active => {
                         exit_history_mode_if_active();
                         let mut s = state.write();
                         if is_alt {
@@ -317,20 +319,20 @@ pub fn InputArea(props: &InputAreaProps, mut hooks: Hooks) -> impl Into<AnyEleme
                         update_popup_prefix(&s);
                         EventResult::Consumed
                     }
-                    KeyCode::Left if is_alt && !is_ctrl && !mention_active && !slash_active => {
+                    KeyCode::Left if is_alt && !is_ctrl && !popup_active => {
                         state.write().cursor_word_left();
                         EventResult::Consumed
                     }
-                    KeyCode::Right if is_alt && !is_ctrl && !mention_active && !slash_active => {
+                    KeyCode::Right if is_alt && !is_ctrl && !popup_active => {
                         state.write().cursor_word_right();
                         EventResult::Consumed
                     }
 
-                    KeyCode::Left if !mention_active && !slash_active => {
+                    KeyCode::Left if !popup_active => {
                         state.write().cursor_left();
                         EventResult::Consumed
                     }
-                    KeyCode::Right if !mention_active && !slash_active => {
+                    KeyCode::Right if !popup_active => {
                         state.write().cursor_right();
                         EventResult::Consumed
                     }
@@ -339,7 +341,7 @@ pub fn InputArea(props: &InputAreaProps, mut hooks: Hooks) -> impl Into<AnyEleme
                     // I18-B：必须排除 Ctrl+Up/Down/Home/End——这些键留给 message_area 滚动。
                     // 事件现在分别由 InputArea / MessageArea 用 `use_event_handler` 注册，
                     // 因此这里显式避开 Ctrl+ 组合，避免与消息区滚动键冲突。
-                    KeyCode::Up if !is_ctrl && !mention_active && !slash_active => {
+                    KeyCode::Up if !is_ctrl && !popup_active => {
                         tracing::info!(?key, "input area consumed up");
                         let tw = composer_area
                             .map(|a| {
@@ -355,7 +357,7 @@ pub fn InputArea(props: &InputAreaProps, mut hooks: Hooks) -> impl Into<AnyEleme
                         }
                         EventResult::Consumed
                     }
-                    KeyCode::Down if !is_ctrl && !mention_active && !slash_active => {
+                    KeyCode::Down if !is_ctrl && !popup_active => {
                         tracing::info!(?key, "input area consumed down");
                         let tw = composer_area
                             .map(|a| {
@@ -368,18 +370,18 @@ pub fn InputArea(props: &InputAreaProps, mut hooks: Hooks) -> impl Into<AnyEleme
                         }
                         EventResult::Consumed
                     }
-                    KeyCode::Home if !is_ctrl && !mention_active && !slash_active => {
+                    KeyCode::Home if !is_ctrl && !popup_active => {
                         state.write().cursor_home();
                         EventResult::Consumed
                     }
-                    KeyCode::End if !is_ctrl && !mention_active && !slash_active => {
+                    KeyCode::End if !is_ctrl && !popup_active => {
                         state.write().cursor_end();
                         EventResult::Consumed
                     }
                     // I19-D：Esc 不再清空草稿——用户多行输入时误按 Esc 会丢失全部内容。
                     // 双击 Esc 由 event_handlers.rs 上层处理（触发 RewindPopup），
                     // 用户想清空输入框用 Ctrl+U。popup 激活时 Esc 由 event_handlers 关 popup。
-                    KeyCode::Esc if !mention_active && !slash_active => EventResult::Ignored,
+                    KeyCode::Esc if !popup_active => EventResult::Ignored,
 
                     // ── 字符输入 ──
                     KeyCode::Char(ch) if !is_ctrl && !is_alt => {
@@ -395,7 +397,7 @@ pub fn InputArea(props: &InputAreaProps, mut hooks: Hooks) -> impl Into<AnyEleme
                     // 在独立线程读 arboard（阻塞系统 I/O 不卡 UI），通过 state clone 回写 editor。
                     // 粘贴不应触发 slash/mention 弹窗（与 Event::Paste 分支一致）。
                     KeyCode::Char('v')
-                        if is_ctrl && !is_alt && !is_shift && !mention_active && !slash_active =>
+                        if is_ctrl && !is_alt && !is_shift && !popup_active =>
                     {
                         exit_history_mode_if_active();
                         let state_clone = state;
@@ -1241,6 +1243,7 @@ fn update_popup_prefix(state: &TextAreaState) {
         }
     } else {
         DOLLAR_PREFIX.state().write().clear();
+        *DOLLAR_SELECTED_INDEX.state().write() = 0;
     }
 }
 
