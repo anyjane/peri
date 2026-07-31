@@ -1,7 +1,6 @@
-//! Tests for find_file
+//! find_file 模块测试
 
 use super::*;
-use std::path::Path;
 
 fn make_tree() -> tempfile::TempDir {
     let tmp = tempfile::tempdir().unwrap();
@@ -77,7 +76,7 @@ fn test_filter_prefix_first_sort() {
         "docs/kitchen.md".to_string(),
     ];
     let out = filter_files(&files, "kit");
-    // 子串匹配：kitchen.md 命中；prefix 开头优先（src/kit、tests/kit_utils 排前）
+    // 子串匹配：kitchen.md 命中；匹配位置靠前优先（src/kit、docs/kitchen 排前，tests/kit_utils 最后）
     assert!(out.contains(&"docs/kitchen.md".to_string()));
     assert_eq!(out[0], "src/kit/main.rs");
     assert_eq!(out[1], "src/kit/mod.rs");
@@ -89,4 +88,20 @@ fn test_filter_truncates_at_cap() {
     let out = filter_files(&files, "f");
     assert!(out.len() <= FILTER_CAP);
     assert_eq!(out.len(), FILTER_CAP);
+}
+
+/// [回归测试] 符号链接环不再导致无限递归（栈溢出会 abort 整个进程）。
+#[test]
+fn test_scan_recursive_symlink_cycle_no_overflow() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path();
+    std::fs::create_dir_all(root.join("a")).unwrap();
+    std::fs::write(root.join("a").join("file.rs"), "x").unwrap();
+    // a/loop → a：目录环
+    #[cfg(unix)]
+    std::os::unix::fs::symlink(root.join("a"), root.join("a").join("loop")).unwrap();
+    let files = scan_cwd_files_recursive(root.to_str().unwrap());
+    assert!(files.contains(&"a/file.rs".to_string()));
+    // 若未去重会无限递归（此处能返回即通过）
+    assert_eq!(files.iter().filter(|f| f.as_str() == "a/file.rs").count(), 1);
 }

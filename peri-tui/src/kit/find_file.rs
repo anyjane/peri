@@ -28,7 +28,8 @@ pub fn scan_cwd_files_recursive(cwd: &str) -> Vec<String> {
         return Vec::new();
     }
     let mut out: Vec<String> = Vec::new();
-    scan_dir(root, root, &mut out);
+    let mut visited: std::collections::HashSet<std::path::PathBuf> = std::collections::HashSet::new();
+    scan_dir(root, root, &mut out, &mut visited);
     out
 }
 
@@ -55,8 +56,21 @@ fn filter_files(files: &[String], prefix: &str) -> Vec<String> {
     matches
 }
 
-fn scan_dir(root: &std::path::Path, dir: &std::path::Path, out: &mut Vec<String>) {
+fn scan_dir(
+    root: &std::path::Path,
+    dir: &std::path::Path,
+    out: &mut Vec<String>,
+    visited: &mut std::collections::HashSet<std::path::PathBuf>,
+) {
     if out.len() >= MAX_FIND_FILES {
+        return;
+    }
+    // 符号链接循环防护：canonicalize 后去重，已访问目录不再递归
+    let canon = match std::fs::canonicalize(dir) {
+        Ok(c) => c,
+        Err(_) => return,
+    };
+    if !visited.insert(canon) {
         return;
     }
     let entries = match std::fs::read_dir(dir) {
@@ -76,7 +90,7 @@ fn scan_dir(root: &std::path::Path, dir: &std::path::Path, out: &mut Vec<String>
             continue;
         }
         if path.is_dir() {
-            scan_dir(root, &path, out);
+            scan_dir(root, &path, out, visited);
         } else if path.is_file() {
             push_rel_path(out, &path, root);
         }
