@@ -103,5 +103,8 @@ fn test_scan_recursive_symlink_cycle_no_overflow() {
     let files = scan_cwd_files_recursive(root.to_str().unwrap());
     assert!(files.contains(&"a/file.rs".to_string()));
     // 若未去重会无限递归（此处能返回即通过）
-    assert_eq!(files.iter().filter(|f| f.as_str() == "a/file.rs").count(), 1);
+    assert_eq!(
+        files.iter().filter(|f| f.as_str() == "a/file.rs").count(),
+        1
+    );
 }

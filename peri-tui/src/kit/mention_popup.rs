@@ -8,6 +8,7 @@ use std::sync::{Arc, Mutex};
 use fuzzy_matcher::FuzzyMatcher;
 use fuzzy_matcher::skim::SkimMatcherV2;
 
+use ratatui_kit::prelude::Atom;
 use ratatui_kit::{
     crossterm::event::{Event, KeyCode, KeyEventKind},
     prelude::*,
@@ -18,7 +19,6 @@ use ratatui_kit::{
         widgets::{Block, Borders, Paragraph},
     },
 };
-use ratatui_kit::prelude::Atom;
 
 use crate::i18n;
 use crate::kit::atoms::MENTION_SELECTED_INDEX;

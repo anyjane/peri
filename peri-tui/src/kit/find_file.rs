@@ -10,10 +10,36 @@ pub const FILTER_CAP: usize = 200;
 
 /// 常见忽略目录——出现于任何层级都跳过（与 service_snapshot 的 IGNORED_DIRS 对齐）。
 const IGNORED_DIRS: &[&str] = &[
-    ".git", ".hg", ".svn", "node_modules", "target", "dist", "build", "__pycache__",
-    ".next", ".nuxt", ".venv", "venv", ".cache", ".idea", ".vscode", ".DS_Store",
-    ".gradle", ".maven", ".cargo", ".rust-analyzer", ".ruff_cache", ".pytest_cache",
-    "coverage", "out", "bin", "obj", ".terraform", ".serverless", ".aws", ".kube",
+    ".git",
+    ".hg",
+    ".svn",
+    "node_modules",
+    "target",
+    "dist",
+    "build",
+    "__pycache__",
+    ".next",
+    ".nuxt",
+    ".venv",
+    "venv",
+    ".cache",
+    ".idea",
+    ".vscode",
+    ".DS_Store",
+    ".gradle",
+    ".maven",
+    ".cargo",
+    ".rust-analyzer",
+    ".ruff_cache",
+    ".pytest_cache",
+    "coverage",
+    "out",
+    "bin",
+    "obj",
+    ".terraform",
+    ".serverless",
+    ".aws",
+    ".kube",
 ];
 
 /// 递归扫描 cwd，返回相对 cwd 的 POSIX 路径（`/` 分隔）。
@@ -28,7 +54,8 @@ pub fn scan_cwd_files_recursive(cwd: &str) -> Vec<String> {
         return Vec::new();
     }
     let mut out: Vec<String> = Vec::new();
-    let mut visited: std::collections::HashSet<std::path::PathBuf> = std::collections::HashSet::new();
+    let mut visited: std::collections::HashSet<std::path::PathBuf> =
+        std::collections::HashSet::new();
     scan_dir(root, root, &mut out, &mut visited);
     out
 }

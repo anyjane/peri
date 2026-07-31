@@ -247,42 +247,32 @@ pub fn InputArea(props: &InputAreaProps, mut hooks: Hooks) -> impl Into<AnyEleme
                         update_popup_prefix(&s);
                         EventResult::Consumed
                     }
-                    KeyCode::Char('z')
-                        if is_ctrl && !is_alt && !popup_active =>
-                    {
+                    KeyCode::Char('z') if is_ctrl && !is_alt && !popup_active => {
                         exit_history_mode_if_active();
                         let mut s = state.write();
                         s.undo();
                         update_popup_prefix(&s);
                         EventResult::Consumed
                     }
-                    KeyCode::Char('r')
-                        if is_ctrl && !is_alt && !popup_active =>
-                    {
+                    KeyCode::Char('r') if is_ctrl && !is_alt && !popup_active => {
                         exit_history_mode_if_active();
                         let mut s = state.write();
                         s.redo();
                         update_popup_prefix(&s);
                         EventResult::Consumed
                     }
-                    KeyCode::Char('y')
-                        if is_ctrl && !is_alt && !popup_active =>
-                    {
+                    KeyCode::Char('y') if is_ctrl && !is_alt && !popup_active => {
                         exit_history_mode_if_active();
                         let mut s = state.write();
                         s.paste_yank();
                         update_popup_prefix(&s);
                         EventResult::Consumed
                     }
-                    KeyCode::Char('b')
-                        if is_alt && !is_ctrl && !popup_active =>
-                    {
+                    KeyCode::Char('b') if is_alt && !is_ctrl && !popup_active => {
                         state.write().cursor_word_left();
                         EventResult::Consumed
                     }
-                    KeyCode::Char('f')
-                        if is_alt && !is_ctrl && !popup_active =>
-                    {
+                    KeyCode::Char('f') if is_alt && !is_ctrl && !popup_active => {
                         state.write().cursor_word_right();
                         EventResult::Consumed
                     }
@@ -396,9 +386,7 @@ pub fn InputArea(props: &InputAreaProps, mut hooks: Hooks) -> impl Into<AnyEleme
                     // ── Ctrl+V 粘贴剪贴板（M6）──
                     // 在独立线程读 arboard（阻塞系统 I/O 不卡 UI），通过 state clone 回写 editor。
                     // 粘贴不应触发 slash/mention 弹窗（与 Event::Paste 分支一致）。
-                    KeyCode::Char('v')
-                        if is_ctrl && !is_alt && !is_shift && !popup_active =>
-                    {
+                    KeyCode::Char('v') if is_ctrl && !is_alt && !is_shift && !popup_active => {
                         exit_history_mode_if_active();
                         let state_clone = state;
                         std::thread::spawn(move || {
@@ -1006,8 +994,22 @@ fn maybe_start_find_scan() {
     }
     std::thread::spawn(move || {
         let files = crate::kit::find_file::scan_cwd_files_recursive(&cwd);
-        *FIND_FILE_LIST.state().write() = files;
+        // 竞态防护：扫描期间 cwd 已切换时丢弃过期结果（最新 cwd 的扫描会写入）。
+        // FIND_SCAN_STATE.cwd 始终是"最新请求的 cwd"，旧扫描结束时两者不等则跳过。
+        if scan_result_still_current(&cwd) {
+            *FIND_FILE_LIST.state().write() = files;
+        }
     });
+}
+
+/// 扫描结果是否仍对应最新请求的 cwd（防止旧 cwd 的慢扫描晚到覆盖新结果）。
+fn scan_result_still_current(scan_cwd: &str) -> bool {
+    FIND_SCAN_STATE
+        .get_or_init(|| parking_lot::Mutex::new(None))
+        .lock()
+        .as_ref()
+        .map(|s| s.cwd == scan_cwd)
+        .unwrap_or(false)
 }
 
 fn replace_last_dollar(state: &mut TextAreaState, replacement: &str) {
@@ -1228,19 +1230,20 @@ fn update_popup_prefix(state: &TextAreaState) {
     }
 
     // ── $ 全路径文件搜索（镜像 @ 检测：光标前最近 $，$ 后无空白、非 $ 本身）──
-    let dollar_active_now = if let Some(dollar_idx) = before_cursor.rfind('$') {
-        let after = &before_cursor[dollar_idx + 1..];
+    let dollar_idx = before_cursor.rfind('$');
+    let dollar_active_now = if let Some(idx) = dollar_idx {
+        let after = &before_cursor[idx + 1..];
         !after.contains(char::is_whitespace) && after != "$"
     } else {
         false
     };
     *DOLLAR_ACTIVE.state().write() = dollar_active_now;
     if dollar_active_now {
-        if let Some(dollar_idx) = before_cursor.rfind('$') {
-            let prefix = before_cursor[dollar_idx + 1..].to_string();
-            *DOLLAR_PREFIX.state().write() = prefix;
-            maybe_start_find_scan();
-        }
+        // dollar_active_now 为 true 时 dollar_idx 必为 Some（上面的检测以它为前置）
+        let prefix =
+            before_cursor[dollar_idx.expect("dollar_idx set when dollar_active") + 1..].to_string();
+        *DOLLAR_PREFIX.state().write() = prefix;
+        maybe_start_find_scan();
     } else {
         DOLLAR_PREFIX.state().write().clear();
         *DOLLAR_SELECTED_INDEX.state().write() = 0;
