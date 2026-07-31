@@ -78,6 +78,7 @@ pub(crate) fn push_acp_state(state: &mut BridgeState) {
         wizard_active: false,
         at_mention_active: *AT_MENTION_ACTIVE.state().read(),
         slash_hint_active: *SLASH_HINT_ACTIVE.state().read(),
+        dollar_active: *DOLLAR_ACTIVE.state().read(),
     };
     let state_ref = ACP_STATE.state();
     let mut acp = state_ref.write();

@@ -710,6 +710,7 @@ pub fn InputArea(props: &InputAreaProps, mut hooks: Hooks) -> impl Into<AnyEleme
             } }
             { if !hidden && mention_active {
                 element!(MentionPopup(
+                    selected_index: &MENTION_SELECTED_INDEX,
                     prefix: mention_filter.clone(),
                     items: mention_items.clone(),
                     on_select: Arc::new(Mutex::new(Handler::from(move |replacement: String| {

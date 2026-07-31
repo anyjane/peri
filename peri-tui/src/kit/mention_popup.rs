@@ -18,6 +18,7 @@ use ratatui_kit::{
         widgets::{Block, Borders, Paragraph},
     },
 };
+use ratatui_kit::prelude::Atom;
 
 use crate::i18n;
 use crate::kit::atoms::MENTION_SELECTED_INDEX;
@@ -27,17 +28,31 @@ use crate::kit::inline_nav::{
 use fluent_bundle::FluentValue;
 use peri_theme::atoms::THEME_ATOM;
 
-#[derive(Default, Props)]
+#[derive(Props)]
 pub struct MentionPopupProps {
     pub prefix: String,
     pub items: Vec<String>,
     pub on_select: Arc<Mutex<Handler<'static, String>>>,
     pub on_cancel: Arc<Mutex<Handler<'static, ()>>>,
+    /// 选中索引所在 atom（`@` → `&MENTION_SELECTED_INDEX`，`$` → `&DOLLAR_SELECTED_INDEX`）。
+    pub selected_index: &'static Atom<usize>,
+}
+
+impl Default for MentionPopupProps {
+    fn default() -> Self {
+        Self {
+            prefix: String::new(),
+            items: Vec::new(),
+            on_select: Default::default(),
+            on_cancel: Default::default(),
+            selected_index: &MENTION_SELECTED_INDEX,
+        }
+    }
 }
 
 #[component]
 pub fn MentionPopup(props: &MentionPopupProps, mut hooks: Hooks) -> impl Into<AnyElement<'static>> {
-    let selection = hooks.use_atom(&MENTION_SELECTED_INDEX);
+    let selection = hooks.use_atom(props.selected_index);
 
     let filtered: Vec<String> = if props.prefix.is_empty() {
         props.items.iter().take(20).cloned().collect()

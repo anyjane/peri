@@ -50,6 +50,7 @@ pub struct AcpStateSnapshot {
     pub wizard_active: bool,
     pub at_mention_active: bool,
     pub slash_hint_active: bool,
+    pub dollar_active: bool,
 }
 
 #[derive(Debug, Clone)]
@@ -262,6 +263,22 @@ pub static SLASH_PREFIX: AtomStatic<String> = AtomStatic::new(String::new);
 
 pub static MENTION_SELECTED_INDEX: AtomStatic<usize> = AtomStatic::new(|| 0);
 pub static SLASH_SELECTED_INDEX: AtomStatic<usize> = AtomStatic::new(|| 0);
+
+/// `$` 全路径文件搜索激活状态（触发后由 update_popup_prefix 维护）。
+pub static DOLLAR_ACTIVE: AtomStatic<bool> = AtomStatic::new(|| false);
+/// `$` 后的查询前缀（不含 `$` 本身）。
+pub static DOLLAR_PREFIX: AtomStatic<String> = AtomStatic::new(String::new);
+/// `$` 弹窗选中索引。
+pub static DOLLAR_SELECTED_INDEX: AtomStatic<usize> = AtomStatic::new(|| 0);
+
+/// `$` 后台扫描防重入状态：记录已启动扫描的 cwd。
+pub struct FindScanState {
+    pub cwd: String,
+    pub started: bool,
+}
+/// 非 atom 存储（OnceLock + Mutex）——避免 render body 中写 atom 产生自激回路。
+pub static FIND_SCAN_STATE: OnceLock<parking_lot::Mutex<Option<FindScanState>>> =
+    OnceLock::new();
 
 pub static REWIND_PREVIEW: AtomStatic<Option<RewindPreview>> = AtomStatic::new(|| None);
 pub static OAUTH_INFO: AtomStatic<Option<OauthNeeded>> = AtomStatic::new(|| None);
