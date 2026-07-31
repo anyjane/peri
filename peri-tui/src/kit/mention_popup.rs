@@ -54,7 +54,7 @@ impl Default for MentionPopupProps {
 pub fn MentionPopup(props: &MentionPopupProps, mut hooks: Hooks) -> impl Into<AnyElement<'static>> {
     let selection = hooks.use_atom(props.selected_index);
 
-    let filtered: Vec<String> = if props.prefix.is_empty() {
+    let mut filtered: Vec<String> = if props.prefix.is_empty() {
         props.items.iter().take(20).cloned().collect()
     } else {
         let matcher = SkimMatcherV2::default();
@@ -75,6 +75,11 @@ pub fn MentionPopup(props: &MentionPopupProps, mut hooks: Hooks) -> impl Into<An
             .map(|(_, item)| item.clone())
             .collect()
     };
+    // `..` 常驻弹窗：过滤时也不丢上级导航条目（@ 逐层浏览场景；$ 列表不含 .. 不受影响）
+    if !filtered.iter().any(|i| i == "..") && props.items.iter().any(|i| i == "..") {
+        filtered.insert(0, "..".to_string());
+        filtered.truncate(20);
+    }
 
     let item_count = filtered.len();
     let filtered_for_handler = filtered.clone();

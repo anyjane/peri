@@ -112,7 +112,7 @@ fn test_update_popup_prefix_slash_token_at_cursor() {
     reset_popup_atoms();
     let mut s = TextAreaState::default();
     s.insert_str("say /hel");
-    update_popup_prefix(&s);
+    update_popup_prefix(&mut s);
     assert!(!*AT_MENTION_ACTIVE.state().read());
     assert!(*SLASH_HINT_ACTIVE.state().read());
     assert_eq!(SLASH_PREFIX.state().read().as_str(), "hel");
@@ -125,7 +125,7 @@ fn test_update_popup_prefix_slash_with_space_disables_after_token() {
     reset_popup_atoms();
     let mut s = TextAreaState::default();
     s.insert_str("say /hel o");
-    update_popup_prefix(&s);
+    update_popup_prefix(&mut s);
     assert!(!*SLASH_HINT_ACTIVE.state().read());
 }
 
@@ -136,7 +136,7 @@ fn test_update_popup_prefix_mention_trigger() {
     reset_popup_atoms();
     let mut s = TextAreaState::default();
     s.insert_str("see @auth");
-    update_popup_prefix(&s);
+    update_popup_prefix(&mut s);
     assert!(*AT_MENTION_ACTIVE.state().read());
     assert_eq!(MENTION_PREFIX.state().read().as_str(), "auth");
 }
@@ -148,7 +148,7 @@ fn test_update_popup_prefix_mention_with_space_disables() {
     reset_popup_atoms();
     let mut s = TextAreaState::default();
     s.insert_str("see @auth service");
-    update_popup_prefix(&s);
+    update_popup_prefix(&mut s);
     assert!(!*AT_MENTION_ACTIVE.state().read());
 }
 
@@ -400,7 +400,7 @@ fn test_paste_does_not_trigger_slash_or_mention_popup() {
     reset_popup_atoms();
     let mut s = TextAreaState::default();
     s.insert_str("see @auth");
-    update_popup_prefix(&s);
+    update_popup_prefix(&mut s);
     // 触发了 mention 弹窗。
     assert!(*AT_MENTION_ACTIVE.state().read());
 
@@ -418,7 +418,7 @@ fn test_update_popup_prefix_dollar_trigger() {
     reset_popup_atoms();
     let mut s = TextAreaState::default();
     s.insert_str("look at $src/kit");
-    update_popup_prefix(&s);
+    update_popup_prefix(&mut s);
     // 触发了 $ 全路径搜索弹窗，prefix 为 $ 后的查询。
     assert!(*DOLLAR_ACTIVE.state().read());
     assert_eq!(DOLLAR_PREFIX.state().read().as_str(), "src/kit");
@@ -431,7 +431,7 @@ fn test_update_popup_prefix_dollar_with_space_disables() {
     reset_popup_atoms();
     let mut s = TextAreaState::default();
     s.insert_str("price is $5 and more");
-    update_popup_prefix(&s);
+    update_popup_prefix(&mut s);
     // $ 后含空白 → 关闭弹窗（避免 shell 变量场景误触发）。
     assert!(!*DOLLAR_ACTIVE.state().read());
     assert!(DOLLAR_PREFIX.state().read().is_empty());
@@ -454,4 +454,89 @@ fn test_replace_last_dollar_no_dollar() {
     replace_last_dollar(&mut s, "src/main.rs");
     // 无 $ 时 no-op
     assert_eq!(s.text, "no dollar here");
+}
+
+// ── @ 上级导航（..）──
+
+#[test]
+fn test_parse_mention_prefix_dotdot_navigation() {
+    // 纯 .. → 根（无法超过 cwd）
+    let (browse, filter) = parse_mention_prefix("..");
+    assert_eq!((browse.as_str(), filter.as_str()), ("", ""));
+    // 单层 .. → 取消 src
+    let (browse, filter) = parse_mention_prefix("src/..");
+    assert_eq!((browse.as_str(), filter.as_str()), ("", ""));
+    // 多层 .. → 上移一层
+    let (browse, filter) = parse_mention_prefix("src/kit/..");
+    assert_eq!((browse.as_str(), filter.as_str()), ("src/", ""));
+    // 尾斜杠形式
+    let (browse, filter) = parse_mention_prefix("src/../");
+    assert_eq!((browse.as_str(), filter.as_str()), ("", ""));
+    // 文件名含点（非 .. 段）不受影响
+    let (browse, filter) = parse_mention_prefix("src/file.tar");
+    assert_eq!((browse.as_str(), filter.as_str()), ("src/", "file.tar"));
+}
+
+#[test]
+#[serial]
+fn test_filter_files_mention_keeps_dotdot_when_filtering() {
+    crate::kit::atoms::init_atoms();
+    *MENTION_DIR_ENTRIES.state().write() = vec![
+        "..".to_string(),
+        "src/kit/".to_string(),
+        "src/main.rs".to_string(),
+    ];
+    let result = filter_files_for_mention("ki");
+    assert!(
+        result.contains(&"..".to_string()),
+        "过滤时 .. 应常驻弹窗，got: {:?}",
+        result
+    );
+    assert!(result.contains(&"src/kit/".to_string()));
+}
+
+#[test]
+#[serial]
+fn test_update_popup_prefix_manual_dotdot_navigates_up() {
+    crate::kit::atoms::init_atoms();
+    reset_popup_atoms();
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path();
+    std::fs::create_dir_all(root.join("src").join("kit")).unwrap();
+    std::fs::write(root.join("src").join("kit").join("mod.rs"), "x").unwrap();
+    std::fs::write(root.join("top.rs"), "x").unwrap();
+    SERVICE_SNAPSHOT.state().write().cwd = root.to_string_lossy().to_string();
+
+    let mut s = TextAreaState::default();
+    s.insert_str("@src/");
+    update_popup_prefix(&mut s);
+    assert_eq!(MENTION_BROWSE_PATH.state().read().as_str(), "src/");
+
+    // 手动输入 .. → 重写文本回根 + 重扫根目录
+    s.insert_str("..");
+    update_popup_prefix(&mut s);
+    assert_eq!(s.text, "@", "手动 .. 应把文本重写为 @，got: {:?}", s.text);
+    assert!(
+        MENTION_BROWSE_PATH.state().read().is_empty(),
+        ".. 后应回到根目录浏览"
+    );
+    let entries = MENTION_DIR_ENTRIES.state().read().clone();
+    assert!(
+        entries.contains(&"top.rs".to_string()),
+        "应重扫根目录，got: {:?}",
+        entries
+    );
+}
+
+#[test]
+#[serial]
+fn test_update_popup_prefix_manual_dotdot_at_root_stays_root() {
+    crate::kit::atoms::init_atoms();
+    reset_popup_atoms();
+    let mut s = TextAreaState::default();
+    s.insert_str("@..");
+    update_popup_prefix(&mut s);
+    // 根目录输入 ..：无上级可去，文本回落到 @，browse 保持根
+    assert_eq!(s.text, "@", "根目录 .. 应回落为 @，got: {:?}", s.text);
+    assert!(MENTION_BROWSE_PATH.state().read().is_empty());
 }

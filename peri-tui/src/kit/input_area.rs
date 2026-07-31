@@ -237,35 +237,35 @@ pub fn InputArea(props: &InputAreaProps, mut hooks: Hooks) -> impl Into<AnyEleme
                         exit_history_mode_if_active();
                         let mut s = state.write();
                         s.backspace();
-                        update_popup_prefix(&s);
+                        update_popup_prefix(&mut s);
                         EventResult::Consumed
                     }
                     KeyCode::Char('d') if is_ctrl && !popup_active => {
                         exit_history_mode_if_active();
                         let mut s = state.write();
                         s.delete_forward();
-                        update_popup_prefix(&s);
+                        update_popup_prefix(&mut s);
                         EventResult::Consumed
                     }
                     KeyCode::Char('z') if is_ctrl && !is_alt && !popup_active => {
                         exit_history_mode_if_active();
                         let mut s = state.write();
                         s.undo();
-                        update_popup_prefix(&s);
+                        update_popup_prefix(&mut s);
                         EventResult::Consumed
                     }
                     KeyCode::Char('r') if is_ctrl && !is_alt && !popup_active => {
                         exit_history_mode_if_active();
                         let mut s = state.write();
                         s.redo();
-                        update_popup_prefix(&s);
+                        update_popup_prefix(&mut s);
                         EventResult::Consumed
                     }
                     KeyCode::Char('y') if is_ctrl && !is_alt && !popup_active => {
                         exit_history_mode_if_active();
                         let mut s = state.write();
                         s.paste_yank();
-                        update_popup_prefix(&s);
+                        update_popup_prefix(&mut s);
                         EventResult::Consumed
                     }
                     KeyCode::Char('b') if is_alt && !is_ctrl && !popup_active => {
@@ -284,7 +284,7 @@ pub fn InputArea(props: &InputAreaProps, mut hooks: Hooks) -> impl Into<AnyEleme
                         } else {
                             s.backspace();
                         }
-                        update_popup_prefix(&s);
+                        update_popup_prefix(&mut s);
                         EventResult::Consumed
                     }
                     KeyCode::Backspace => {
@@ -295,7 +295,7 @@ pub fn InputArea(props: &InputAreaProps, mut hooks: Hooks) -> impl Into<AnyEleme
                         } else {
                             s.backspace();
                         }
-                        update_popup_prefix(&s);
+                        update_popup_prefix(&mut s);
                         EventResult::Consumed
                     }
                     KeyCode::Delete if !popup_active => {
@@ -306,7 +306,7 @@ pub fn InputArea(props: &InputAreaProps, mut hooks: Hooks) -> impl Into<AnyEleme
                         } else {
                             s.delete_forward();
                         }
-                        update_popup_prefix(&s);
+                        update_popup_prefix(&mut s);
                         EventResult::Consumed
                     }
                     KeyCode::Left if is_alt && !is_ctrl && !popup_active => {
@@ -378,7 +378,7 @@ pub fn InputArea(props: &InputAreaProps, mut hooks: Hooks) -> impl Into<AnyEleme
                         exit_history_mode_if_active();
                         let mut s = state.write();
                         s.insert_char(ch);
-                        update_popup_prefix(&s);
+                        update_popup_prefix(&mut s);
                         *PREDICTION.state().write() = PredictionState::default();
                         EventResult::Consumed
                     }
@@ -465,7 +465,7 @@ pub fn InputArea(props: &InputAreaProps, mut hooks: Hooks) -> impl Into<AnyEleme
                 }
                 let mut s = state.write();
                 s.insert_str(&truncated);
-                update_popup_prefix(&s);
+                update_popup_prefix(&mut s);
                 *PREDICTION.state().write() = PredictionState::default();
                 EventResult::Consumed
             }
@@ -1132,6 +1132,7 @@ fn get_cached_slash_items() -> Vec<SlashCompletionItem> {
 /// 大小写不敏感子串匹配。`filter` 为空时返回全部条目，目录条目（以 `/` 结尾）正常参与匹配。
 fn filter_files_for_mention(prefix: &str) -> Vec<String> {
     let entries = MENTION_DIR_ENTRIES.state().read().clone();
+    let has_parent = entries.iter().any(|e| e == "..");
     let (_browse_path, filter) = parse_mention_prefix(prefix);
     if filter.is_empty() {
         return entries.into_iter().take(20).collect();
@@ -1139,6 +1140,8 @@ fn filter_files_for_mention(prefix: &str) -> Vec<String> {
     let filter_lower = filter.to_lowercase();
     let mut matches: Vec<String> = entries
         .iter()
+        // `..` 单独处理（常驻头部），不参与子串匹配
+        .filter(|e| **e != "..")
         .filter(|e| {
             // 子目录的 / 尾缀不应干扰匹配：匹配"comp"时应匹配"components/"
             let name = e.trim_end_matches('/');
@@ -1151,8 +1154,13 @@ fn filter_files_for_mention(prefix: &str) -> Vec<String> {
         let name = e.trim_end_matches('/');
         !name.to_lowercase().starts_with(&filter_lower)
     });
-    matches.truncate(20);
-    matches
+    // `..` 常驻列表头部：过滤中也可返回上级目录（否则过滤时无路可退）
+    let mut out = Vec::with_capacity(20);
+    if has_parent {
+        out.push("..".to_string());
+    }
+    out.extend(matches.into_iter().take(20 - out.len()));
+    out
 }
 
 /// 解析 @mention prefix，返回 (browse_path, filter)。
@@ -1161,9 +1169,31 @@ fn filter_files_for_mention(prefix: &str) -> Vec<String> {
 /// - `"src/"`    → `("src/", "")`     — 浏览 `src/`，无过滤
 /// - `"main"`    → `("", "main")`     — 浏览 cwd，过滤 `"main"`
 /// - `""`        → `("", "")`         — 浏览 cwd，无过滤
+/// - `".."`      → `("", "")`         — 上级导航：上移到 cwd 根（无法超过 cwd）
+/// - `"src/.."`  → `("", "")`         — 上级导航：取消 src，回到 cwd 根
+/// - `"src/kit/.."` → `("src/", "")`  — 上级导航：上移一层到 `src/`
 fn parse_mention_prefix(prefix: &str) -> (String, String) {
     if prefix.is_empty() {
         return (String::new(), String::new());
+    }
+    // `..` 段 = 上级导航：逐段压栈，`..` 弹出最近目录段（空栈时停在 cwd 根）
+    if prefix.split('/').any(|seg| seg == "..") {
+        let mut browse_segs: Vec<&str> = Vec::new();
+        for seg in prefix.split('/') {
+            match seg {
+                ".." => {
+                    browse_segs.pop();
+                }
+                "" => {} // 前导/重复/尾斜杠产生的空段
+                s => browse_segs.push(s),
+            }
+        }
+        let browse = if browse_segs.is_empty() {
+            String::new()
+        } else {
+            format!("{}/", browse_segs.join("/"))
+        };
+        return (browse, String::new());
     }
     // 末尾 / 表示纯导航（进入目录，无过滤）
     if prefix.ends_with('/') {
@@ -1185,7 +1215,9 @@ fn parse_mention_prefix(prefix: &str) -> (String, String) {
 /// - `/` token：参考 peri-main，向光标前回溯最近的 `/`，要求 `/` 前为空白或行首。
 /// - `@` 在最近词中：开启 @mention，prefix = @ 之后的字符。
 ///   当 prefix 指示的 browse_path 变化时自动触发目录扫描。
-fn update_popup_prefix(state: &TextAreaState) {
+/// - 手动输入 `..`（如 `@src/..`）：等效选中弹窗 `..` 条目——重写文本为父目录
+///   路径并重扫父目录（需要 `&mut`）。
+fn update_popup_prefix(state: &mut TextAreaState) {
     let cursor_byte = state.cursor_byte();
     if let Some((prefix, _)) = detect_slash_token(&state.text, cursor_byte) {
         *SLASH_HINT_ACTIVE.state().write() = true;
@@ -1212,8 +1244,15 @@ fn update_popup_prefix(state: &TextAreaState) {
 
             // 解析 browse_path，变化时触发目录扫描
             let (browse_path, _filter) = parse_mention_prefix(&prefix);
+            let has_nav_dotdot = prefix.split('/').any(|seg| seg == "..");
             let current_browse = MENTION_BROWSE_PATH.state().read().clone();
             let entries_empty = MENTION_DIR_ENTRIES.state().read().is_empty();
+            if has_nav_dotdot {
+                // 手动输入 ..：重写文本（@xxx/.. → @父目录），等效选中弹窗 .. 条目。
+                // 借用点：before_cursor 在此之后不再使用，&mut state 安全。
+                replace_last_mention(state, &browse_path);
+                *MENTION_PREFIX.state().write() = browse_path.clone();
+            }
             if browse_path != current_browse || entries_empty {
                 *MENTION_BROWSE_PATH.state().write() = browse_path.clone();
                 let cwd = SERVICE_SNAPSHOT.state().read().cwd.clone();
@@ -1230,6 +1269,8 @@ fn update_popup_prefix(state: &TextAreaState) {
     }
 
     // ── $ 全路径文件搜索（镜像 @ 检测：光标前最近 $，$ 后无空白、非 $ 本身）──
+    // 重新借用最新文本——上面 mention 的 .. 导航可能已重写 state.text
+    let before_cursor = &state.text[..state.cursor_byte()];
     let dollar_idx = before_cursor.rfind('$');
     let dollar_active_now = if let Some(idx) = dollar_idx {
         let after = &before_cursor[idx + 1..];
