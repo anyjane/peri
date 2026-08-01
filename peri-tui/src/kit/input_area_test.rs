@@ -522,7 +522,8 @@ fn test_update_popup_prefix_manual_dotdot_navigates_above_root() {
     // 根目录输入 @..：上移到 cwd 的上级目录（workspace 的父目录）
     s.insert_str("@..");
     update_popup_prefix(&mut s);
-    assert_eq!(s.text, "@../", "@.. 应重写为 @../，got: {:?}", s.text);
+    // 文本保持用户输入原样（不做重写），browse 上移到上级目录
+    assert_eq!(s.text, "@..", "文本应保持 @..，got: {:?}", s.text);
     assert_eq!(
         MENTION_BROWSE_PATH.state().read().as_str(),
         "../",
@@ -557,7 +558,7 @@ fn test_update_popup_prefix_manual_dotdot_back_to_root() {
     // 手动输入 .. → 回到 cwd 根（src 的上级是根，不是 workspace 的上级）
     s.insert_str("..");
     update_popup_prefix(&mut s);
-    assert_eq!(s.text, "@", "src/.. 应重写为 @，got: {:?}", s.text);
+    assert_eq!(s.text, "@src/..", "文本应保持 @src/..，got: {:?}", s.text);
     assert!(
         MENTION_BROWSE_PATH.state().read().is_empty(),
         ".. 后应回到根目录浏览"
@@ -567,5 +568,26 @@ fn test_update_popup_prefix_manual_dotdot_back_to_root() {
         entries.contains(&"top.rs".to_string()),
         "应重扫根目录，got: {:?}",
         entries
+    );
+}
+
+#[test]
+#[serial]
+fn test_update_popup_prefix_dotdot_backspace_not_trapped() {
+    // [回归测试] 上一版修复把 @.. 重写为 @../，退格删除时被立即重写回去 → 删除键失效。
+    crate::kit::atoms::init_atoms();
+    reset_popup_atoms();
+    let mut s = TextAreaState::default();
+    s.insert_str("@..");
+    update_popup_prefix(&mut s);
+    assert_eq!(MENTION_BROWSE_PATH.state().read().as_str(), "../");
+    // 退格应正常删除一个字符，不再被重写吞噬
+    s.backspace();
+    update_popup_prefix(&mut s);
+    assert_eq!(s.text, "@.", "退格应删除一个字符，got: {:?}", s.text);
+    assert_eq!(
+        MENTION_BROWSE_PATH.state().read().as_str(),
+        "",
+        "删除后应回到根浏览"
     );
 }

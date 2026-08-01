@@ -309,6 +309,18 @@ pub fn InputArea(props: &InputAreaProps, mut hooks: Hooks) -> impl Into<AnyEleme
                         update_popup_prefix(&mut s);
                         EventResult::Consumed
                     }
+                    // 弹窗激活时的 Delete 兜底（镜像 Backspace）：`..` 导航后仍可正向删除
+                    KeyCode::Delete => {
+                        exit_history_mode_if_active();
+                        let mut s = state.write();
+                        if is_alt {
+                            s.delete_word_forward();
+                        } else {
+                            s.delete_forward();
+                        }
+                        update_popup_prefix(&mut s);
+                        EventResult::Consumed
+                    }
                     KeyCode::Left if is_alt && !is_ctrl && !popup_active => {
                         state.write().cursor_word_left();
                         EventResult::Consumed
@@ -1285,17 +1297,13 @@ fn update_popup_prefix(state: &mut TextAreaState) {
             let prefix = before_cursor[at_idx + 1..].to_string();
             *MENTION_PREFIX.state().write() = prefix.clone();
 
-            // 解析 browse_path，变化时触发目录扫描
+            // 解析 browse_path，变化时触发目录扫描。
+            // 注意：不在此处重写文本——parse_mention_prefix 已原生解析 `..` 为 browse
+            // 路径（如 `".."` → `"../"`），文本保持用户输入原样；否则退格删除 `..` 时
+            // 会被立即重写回去（删除键失效陷阱）。
             let (browse_path, _filter) = parse_mention_prefix(&prefix);
-            let has_nav_dotdot = prefix.split('/').any(|seg| seg == "..");
             let current_browse = MENTION_BROWSE_PATH.state().read().clone();
             let entries_empty = MENTION_DIR_ENTRIES.state().read().is_empty();
-            if has_nav_dotdot {
-                // 手动输入 ..：重写文本（@xxx/.. → @父目录），等效选中弹窗 .. 条目。
-                // 借用点：before_cursor 在此之后不再使用，&mut state 安全。
-                replace_last_mention(state, &browse_path);
-                *MENTION_PREFIX.state().write() = browse_path.clone();
-            }
             if browse_path != current_browse || entries_empty {
                 *MENTION_BROWSE_PATH.state().write() = browse_path.clone();
                 let cwd = SERVICE_SNAPSHOT.state().read().cwd.clone();

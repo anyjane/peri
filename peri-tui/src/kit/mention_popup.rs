@@ -25,6 +25,7 @@ use crate::kit::atoms::MENTION_SELECTED_INDEX;
 use crate::kit::inline_nav::{
     InlineNavAction, clamp_selection, classify_inline_nav, next_selection, previous_selection,
 };
+use crate::kit::list_nav::scroll_start_for_selected;
 use fluent_bundle::FluentValue;
 use peri_theme::atoms::THEME_ATOM;
 
@@ -148,11 +149,17 @@ pub fn MentionPopup(props: &MentionPopupProps, mut hooks: Hooks) -> impl Into<An
     let popup_tokens = &guard.component.popup;
     let semantic = guard.semantic;
     let sel_idx = clamp_selection(*selection.read(), item_count);
-    let display_lines: Vec<Line<'_>> = filtered
+    // 视口滚动：弹窗高度 = inline_height，边框上下 2 + 标题 1 = 3 行开销；
+    // 条目超出可见行时选中项跟随滚动（仿 ThreadBrowser scroll_start_for_selected）。
+    let inline_height = popup_tokens.inline_height;
+    let visible_items = (inline_height.saturating_sub(3) as usize).max(1);
+    let scroll_start = scroll_start_for_selected(sel_idx, item_count, visible_items);
+    let window_end = (scroll_start + visible_items).min(filtered.len());
+    let display_lines: Vec<Line<'_>> = filtered[scroll_start..window_end]
         .iter()
         .enumerate()
         .map(|(i, item)| {
-            if i == sel_idx {
+            if scroll_start + i == sel_idx {
                 Line::from(format!("> {}", item))
                     .fg(popup_tokens.selected_fg)
                     .bold()
