@@ -426,10 +426,11 @@ pub(crate) fn scan_directory_single_level(root: &std::path::Path, rel_path: &str
         root.join(rel_path.trim_end_matches('/'))
     };
 
-    // ══ 路径遍历守卫：确保 target 在 root 之下 ══
+    // ══ 路径遍历守卫：阻止未显式声明的越界路径；显式 `..` 上级导航是受支持功能 ══
+    let explicit_up = rel_path.split('/').any(|seg| seg == "..");
     let root_canonical = root.canonicalize().unwrap_or_else(|_| root.to_path_buf());
     let target_canonical = target.canonicalize().unwrap_or_else(|_| target.clone());
-    if !target_canonical.starts_with(&root_canonical) {
+    if !target_canonical.starts_with(&root_canonical) && !explicit_up {
         warn!(
             root = %root_canonical.display(),
             target = %target_canonical.display(),

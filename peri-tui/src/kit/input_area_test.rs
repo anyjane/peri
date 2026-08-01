@@ -460,10 +460,13 @@ fn test_replace_last_dollar_no_dollar() {
 
 #[test]
 fn test_parse_mention_prefix_dotdot_navigation() {
-    // 纯 .. → 根（无法超过 cwd）
+    // 纯 .. → 上移到 cwd 的上级目录
     let (browse, filter) = parse_mention_prefix("..");
-    assert_eq!((browse.as_str(), filter.as_str()), ("", ""));
-    // 单层 .. → 取消 src
+    assert_eq!((browse.as_str(), filter.as_str()), ("../", ""));
+    // 多层 .. → 逐级上移
+    let (browse, filter) = parse_mention_prefix("../..");
+    assert_eq!((browse.as_str(), filter.as_str()), ("../../", ""));
+    // 单层 .. → 取消 src，回到 cwd 根
     let (browse, filter) = parse_mention_prefix("src/..");
     assert_eq!((browse.as_str(), filter.as_str()), ("", ""));
     // 多层 .. → 上移一层
@@ -472,9 +475,24 @@ fn test_parse_mention_prefix_dotdot_navigation() {
     // 尾斜杠形式
     let (browse, filter) = parse_mention_prefix("src/../");
     assert_eq!((browse.as_str(), filter.as_str()), ("", ""));
+    // 上移后带 filter
+    let (browse, filter) = parse_mention_prefix("../src");
+    assert_eq!((browse.as_str(), filter.as_str()), ("../", "src"));
     // 文件名含点（非 .. 段）不受影响
     let (browse, filter) = parse_mention_prefix("src/file.tar");
     assert_eq!((browse.as_str(), filter.as_str()), ("src/", "file.tar"));
+}
+
+#[test]
+fn test_mention_parent_path() {
+    // 上级目录计算：支持 .. 前缀路径（弹窗 .. 条目用）
+    assert_eq!(mention_parent_path(""), "");
+    assert_eq!(mention_parent_path("src/"), "");
+    assert_eq!(mention_parent_path("src/kit/"), "src/");
+    // 已处于上级路径：再上移一层
+    assert_eq!(mention_parent_path("../"), "../..");
+    assert_eq!(mention_parent_path("../../"), "../../..");
+    assert_eq!(mention_parent_path("../src/"), "../");
 }
 
 #[test]
@@ -497,7 +515,31 @@ fn test_filter_files_mention_keeps_dotdot_when_filtering() {
 
 #[test]
 #[serial]
-fn test_update_popup_prefix_manual_dotdot_navigates_up() {
+fn test_update_popup_prefix_manual_dotdot_navigates_above_root() {
+    crate::kit::atoms::init_atoms();
+    reset_popup_atoms();
+    let mut s = TextAreaState::default();
+    // 根目录输入 @..：上移到 cwd 的上级目录（workspace 的父目录）
+    s.insert_str("@..");
+    update_popup_prefix(&mut s);
+    assert_eq!(s.text, "@../", "@.. 应重写为 @../，got: {:?}", s.text);
+    assert_eq!(
+        MENTION_BROWSE_PATH.state().read().as_str(),
+        "../",
+        "browse 应上移到上级目录"
+    );
+    // 上级目录应含 .. 条目（可继续上移）
+    let entries = MENTION_DIR_ENTRIES.state().read().clone();
+    assert!(
+        entries.contains(&"..".to_string()),
+        "上级目录应有 .. 导航条目，got: {:?}",
+        entries
+    );
+}
+
+#[test]
+#[serial]
+fn test_update_popup_prefix_manual_dotdot_back_to_root() {
     crate::kit::atoms::init_atoms();
     reset_popup_atoms();
     let tmp = tempfile::tempdir().unwrap();
@@ -512,10 +554,10 @@ fn test_update_popup_prefix_manual_dotdot_navigates_up() {
     update_popup_prefix(&mut s);
     assert_eq!(MENTION_BROWSE_PATH.state().read().as_str(), "src/");
 
-    // 手动输入 .. → 重写文本回根 + 重扫根目录
+    // 手动输入 .. → 回到 cwd 根（src 的上级是根，不是 workspace 的上级）
     s.insert_str("..");
     update_popup_prefix(&mut s);
-    assert_eq!(s.text, "@", "手动 .. 应把文本重写为 @，got: {:?}", s.text);
+    assert_eq!(s.text, "@", "src/.. 应重写为 @，got: {:?}", s.text);
     assert!(
         MENTION_BROWSE_PATH.state().read().is_empty(),
         ".. 后应回到根目录浏览"
@@ -526,17 +568,4 @@ fn test_update_popup_prefix_manual_dotdot_navigates_up() {
         "应重扫根目录，got: {:?}",
         entries
     );
-}
-
-#[test]
-#[serial]
-fn test_update_popup_prefix_manual_dotdot_at_root_stays_root() {
-    crate::kit::atoms::init_atoms();
-    reset_popup_atoms();
-    let mut s = TextAreaState::default();
-    s.insert_str("@..");
-    update_popup_prefix(&mut s);
-    // 根目录输入 ..：无上级可去，文本回落到 @，browse 保持根
-    assert_eq!(s.text, "@", "根目录 .. 应回落为 @，got: {:?}", s.text);
-    assert!(MENTION_BROWSE_PATH.state().read().is_empty());
 }

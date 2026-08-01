@@ -281,3 +281,33 @@ fn test_scan_cwd_files_shallow_caps_at_max() {
     let files = scan_cwd_files_shallow(root.to_str().unwrap());
     assert!(files.len() <= 500, "should cap at 500, got {}", files.len());
 }
+
+/// @ 上级导航：scan_directory_single_level 允许显式 `..` 越过 cwd 根（workspace 上级）。
+#[test]
+fn test_scan_directory_single_level_parent_above_root() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path();
+    // 父目录（系统临时目录）真实存在，scan("../") 不应被路径遍历守卫拦截
+    let entries = scan_directory_single_level(root, "../");
+    assert!(
+        entries.contains(&"..".to_string()),
+        "上级目录应含 .. 条目，got: {:?}",
+        entries
+    );
+    // 父目录自身也应有条目（不为空 / 不只 ..）
+    assert!(
+        entries.len() > 1,
+        "上级目录应含实际条目，got: {:?}",
+        entries
+    );
+}
+
+/// 路径遍历守卫仍阻止无 .. 声明的越界绝对路径。
+#[test]
+fn test_scan_directory_single_level_blocks_absolute_escape() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path();
+    // 绝对路径 / 无 .. 段 → 仍在守卫内（返回仅 ..）
+    let entries = scan_directory_single_level(root, "/etc");
+    assert_eq!(entries, vec!["..".to_string()]);
+}

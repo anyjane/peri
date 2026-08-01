@@ -736,13 +736,8 @@ pub fn InputArea(props: &InputAreaProps, mut hooks: Hooks) -> impl Into<AnyEleme
                         if replacement == ".." {
                             // ── 返回上级目录 ──
                             let current = MENTION_BROWSE_PATH.state().read().clone();
-                            let trimmed = current.trim_end_matches('/');
-                            let parent = if let Some(idx) = trimmed.rfind('/') {
-                                trimmed[..=idx].to_string()
-                            } else {
-                                String::new()
-                            };
-                            // 替换文本为 @parent（如 "src/components/" → "src/"）
+                            let parent = mention_parent_path(&current);
+                            // 替换文本为 @parent（如 "src/components/" → "src/"；"../" → "../.."）
                             replace_last_mention(&mut editor, &parent);
                             let cwd = SERVICE_SNAPSHOT.state().read().cwd.clone();
                             let entries = scan_directory_single_level(
@@ -1169,44 +1164,92 @@ fn filter_files_for_mention(prefix: &str) -> Vec<String> {
 /// - `"src/"`    → `("src/", "")`     — 浏览 `src/`，无过滤
 /// - `"main"`    → `("", "main")`     — 浏览 cwd，过滤 `"main"`
 /// - `""`        → `("", "")`         — 浏览 cwd，无过滤
-/// - `".."`      → `("", "")`         — 上级导航：上移到 cwd 根（无法超过 cwd）
+/// - `".."`      → `("../", "")`      — 上级导航：上移到 cwd 的父目录
+/// - `"../.."`   → `("../../", "")`   — 上级导航：上移两级
 /// - `"src/.."`  → `("", "")`         — 上级导航：取消 src，回到 cwd 根
 /// - `"src/kit/.."` → `("src/", "")`  — 上级导航：上移一层到 `src/`
+/// - `"../src"`  → `("../", "src")`   — 上级目录中过滤 `"src"`
 fn parse_mention_prefix(prefix: &str) -> (String, String) {
     if prefix.is_empty() {
         return (String::new(), String::new());
     }
-    // `..` 段 = 上级导航：逐段压栈，`..` 弹出最近目录段（空栈时停在 cwd 根）
-    if prefix.split('/').any(|seg| seg == "..") {
-        let mut browse_segs: Vec<&str> = Vec::new();
-        for seg in prefix.split('/') {
-            match seg {
-                ".." => {
+    // 绝对路径（以 / 开头）：保持原语义，访问与否由 scan 的守卫层决定
+    if prefix.starts_with('/') {
+        if prefix.ends_with('/') {
+            return (prefix.to_string(), String::new());
+        }
+        if let Some(last_slash) = prefix.rfind('/') {
+            return (
+                prefix[..=last_slash].to_string(),
+                prefix[last_slash + 1..].to_string(),
+            );
+        }
+        return (String::new(), prefix.to_string());
+    }
+    // 分离 browse 与 filter：尾斜杠或末段为 `..` 时是纯导航（无 filter）
+    let (browse_raw, filter) = if prefix.ends_with('/') {
+        (prefix, "")
+    } else if let Some(last_slash) = prefix.rfind('/') {
+        let f = &prefix[last_slash + 1..];
+        if f == ".." {
+            (prefix, "")
+        } else {
+            (&prefix[..=last_slash], f)
+        }
+    } else if prefix == ".." {
+        (prefix, "")
+    } else {
+        ("", prefix)
+    };
+    // 解析 browse_raw 中的 `..` 段：普通段压栈，`..` 弹出最近段；
+    // 空栈时的 `..` 计为上移层数（可越过 cwd 根，如 `../`、`../../`）
+    let mut up_levels: usize = 0;
+    let mut browse_segs: Vec<&str> = Vec::new();
+    for seg in browse_raw.split('/') {
+        match seg {
+            ".." => {
+                if browse_segs.is_empty() {
+                    up_levels += 1;
+                } else {
                     browse_segs.pop();
                 }
-                "" => {} // 前导/重复/尾斜杠产生的空段
-                s => browse_segs.push(s),
             }
+            "" => {} // 前导/重复/尾斜杠产生的空段
+            s => browse_segs.push(s),
         }
-        let browse = if browse_segs.is_empty() {
-            String::new()
-        } else {
-            format!("{}/", browse_segs.join("/"))
-        };
-        return (browse, String::new());
     }
-    // 末尾 / 表示纯导航（进入目录，无过滤）
-    if prefix.ends_with('/') {
-        return (prefix.to_string(), String::new());
+    let mut browse = String::new();
+    for _ in 0..up_levels {
+        browse.push_str("../");
     }
-    // 含 / → 前为 browse_path（含尾部 /），后为 filter
-    if let Some(last_slash) = prefix.rfind('/') {
-        let browse = prefix[..=last_slash].to_string();
-        let filter = prefix[last_slash + 1..].to_string();
-        (browse, filter)
+    if !browse_segs.is_empty() {
+        browse.push_str(&browse_segs.join("/"));
+        browse.push('/');
+    }
+    (browse, filter.to_string())
+}
+
+/// 计算上级目录 browse 路径（弹窗 `..` 条目用），支持 `..` 前缀路径。
+///
+/// - `""`        → `""`      — cwd 根（正常根弹窗无 `..` 条目，不触发）
+/// - `"src/"`    → `""`      — 回到 cwd 根
+/// - `"src/kit/"` → `"src/"`
+/// - `"../"`     → `"../.."` — 已在上移路径：再上移一层
+/// - `"../src/"` → `"../"`
+fn mention_parent_path(current: &str) -> String {
+    let trimmed = current.trim_end_matches('/');
+    if trimmed.is_empty() {
+        return String::new();
+    }
+    if trimmed.split('/').all(|seg| seg == "..") {
+        // 全 `..` 路径：追加一层上移
+        return format!("{trimmed}/..");
+    }
+    // 含普通段：去掉最后一段
+    if let Some(idx) = trimmed.rfind('/') {
+        trimmed[..=idx].to_string()
     } else {
-        // 无 / → 纯 filter，browse_path 不变
-        (String::new(), prefix.to_string())
+        String::new()
     }
 }
 
