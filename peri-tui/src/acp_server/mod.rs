@@ -79,6 +79,129 @@ pub struct AcpServerBundle {
     pub config: AcpServerConfig,
 }
 
+/// 从 App 的 ServiceRegistry 装配 AcpServerConfig。
+///
+/// 从 run_tui 的 Step 6-a 抽取（main.rs:689-798），单点修改两条路径同步。
+/// 返回 `None` = 未检测到可用的 LLM Provider（对齐原 `if let Some(provider)` 分支）。
+pub async fn build_acp_server_bundle(app: &crate::app::App) -> anyhow::Result<Option<AcpServerBundle>> {
+    let provider = {
+        let cfg_guard = app.services.peri_config.read();
+        crate::app::agent::LlmProvider::from_config(&cfg_guard)
+    }
+    .or_else(crate::app::agent::LlmProvider::from_env);
+
+    let Some(provider) = provider else {
+        return Ok(None);
+    };
+
+    // ── 以下逻辑原样迁移自 main.rs:698-798 ──
+    let plugin_skill_roots = app
+        .services
+        .plugin_data
+        .as_ref()
+        .map(|pd| pd.all_skill_roots.clone())
+        .unwrap_or_default();
+    let plugin_agent_dirs = app
+        .services
+        .plugin_data
+        .as_ref()
+        .map(|pd| pd.all_agent_dirs.clone())
+        .unwrap_or_default();
+    let plugin_lsp_servers = app
+        .services
+        .plugin_data
+        .as_ref()
+        .map(|pd| pd.all_lsp_servers.clone())
+        .unwrap_or_default();
+    let plugin_hooks = app
+        .services
+        .plugin_data
+        .as_ref()
+        .map(|pd| pd.all_hooks.clone())
+        .unwrap_or_default();
+
+    let mut hook_groups: Vec<Vec<peri_middlewares::hooks::RegisteredHook>> = Vec::new();
+    if !plugin_hooks.is_empty() {
+        hook_groups.push(plugin_hooks);
+    }
+    let global_hooks = peri_middlewares::hooks::loader::load_global_settings_hooks();
+    if !global_hooks.is_empty() {
+        hook_groups.push(global_hooks);
+    }
+    let local_hooks =
+        peri_middlewares::hooks::loader::load_settings_local_hooks(&app.services.cwd);
+    if !local_hooks.is_empty() {
+        hook_groups.push(local_hooks);
+    }
+
+    let flat_hooks: Vec<peri_middlewares::hooks::RegisteredHook> =
+        hook_groups.iter().flatten().cloned().collect();
+    tracing::info!(
+        groups = hook_groups.len(),
+        total_hooks = flat_hooks.len(),
+        "Hook groups assembled for ACP server"
+    );
+
+    // Create session-level tool_search_index and shared_tools
+    let tool_search_index = Arc::new(peri_middlewares::tool_search::ToolSearchIndex::new());
+    let shared_tools = Arc::new(parking_lot::RwLock::new(std::collections::HashMap::new()));
+
+    // 构建 SessionManager：支撑 SubAgent cascade cancel 与 goal_state 跨 prompt 共享。
+    // TUI 本地仍维护 SessionState（history/frozen/agent_pool 等），SessionManager
+    // 只持有 AcpSession 元数据 + active_agents + goal_state。
+    //
+    // 关键：session_manager 与 server_config 共享同一 `Arc<RwLock<PeriConfig>>`，
+    // 与 ServiceRegistry.peri_config 也是同一 Arc —— Single Source of Truth。
+    let shared_peri_config = app.services.peri_config.clone();
+    // SessionManager 接收 `Arc<PeriConfig>`（frozen 快照），与 AcpServerConfig
+    // 的 `Arc<RwLock<PeriConfig>>` 不同：SessionManager 仅用于 cascade cancel
+    // 与 goal_state，不参与热更新，故传一份快照。
+    let session_manager_peri_config_snapshot = Arc::new(app.services.peri_config.read().clone());
+    let session_manager = peri_acp::session::SessionManager::new(
+        app.services.thread_store.clone(),
+        provider.clone(),
+        session_manager_peri_config_snapshot,
+        app.services.permission_mode.clone(),
+        None,
+    );
+
+    let langfuse_session = {
+        if let Some(config) = peri_acp::langfuse::LangfuseConfig::from_env() {
+            // 注意：日志文案与原 main.rs 保持一致（含 "(TUI mode)" 字样），
+            // 避免破坏依赖该日志的测试/排查。webui 路径会打印相同文案，属预期。
+            tracing::info!("Langfuse tracing enabled (TUI mode)");
+            peri_acp::langfuse::LangfuseSession::new(config)
+                .await
+                .map(Arc::new)
+        } else {
+            None
+        }
+    };
+
+    let config = AcpServerConfig {
+        provider: Arc::new(parking_lot::RwLock::new(provider)),
+        peri_config: shared_peri_config,
+        permission_mode: app.services.permission_mode.clone(),
+        cron_scheduler: Some(app.services.cron.scheduler.clone()),
+        mcp_pool: app.services.mcp_pool.clone(),
+        channel_state: app.services.channel_state.clone(),
+        plugin_skill_roots,
+        plugin_agent_dirs,
+        plugin_hooks: flat_hooks,
+        hook_groups,
+        plugin_lsp_servers,
+        tool_search_index: tool_search_index.clone(),
+        shared_tools: shared_tools.clone(),
+        thread_store: app.services.thread_store.clone(),
+        langfuse_session,
+        // 与 run_tui 原 `config_path: peri_tui::config::config_path()`（main.rs:825）保持一致
+        config_path: crate::config::config_path(),
+        session_manager,
+    };
+
+    Ok(Some(AcpServerBundle { config }))
+}
+
 // ── Main server loop ────────────────────────────────────────────────────────
 
 type SharedSessions = Arc<tokio::sync::Mutex<HashMap<String, SessionState>>>;

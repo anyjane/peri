@@ -136,10 +136,36 @@ fn parse_cookie_sid(cookie: &str) -> Option<String> {
         .map(|v| v.to_string())
 }
 
-/// 启动入口：App bootstrap + bundle + serve + 打印 URL/token。
-/// Task 1 暂不接 ACP bundle（serve 传 None），Task 2 补全。
+/// 启动入口：App bootstrap + build_acp_server_bundle + serve + 打印 URL/token。
 pub async fn start_server(config: WebUiConfig) -> anyhow::Result<()> {
-    let info = serve(config, None).await?;
+    let mut app = crate::app::App::new().await;
+    // 权限模式：对齐 run_tui main.rs:570-603（--approve 已在 CLI 层设置 YOLO_MODE=false）
+    {
+        use peri_middlewares::prelude::PermissionMode;
+        let initial_mode = if std::env::var("YOLO_MODE")
+            .map(|v| !v.eq_ignore_ascii_case("false") && v != "0")
+            .unwrap_or(true)
+        {
+            PermissionMode::Bypass
+        } else {
+            PermissionMode::Default
+        };
+        app.services.permission_mode.store(initial_mode);
+    }
+    // 加载插件数据（对齐 run_tui main.rs:647-655）
+    let claude_dir = dirs_next::home_dir()
+        .unwrap_or_else(|| std::path::PathBuf::from("."))
+        .join(".claude");
+    app.services.plugin_data =
+        Some(peri_middlewares::plugin::load_enabled_plugins_aggregated(&claude_dir));
+
+    let Some(bundle) = crate::acp_server::build_acp_server_bundle(&app).await? else {
+        anyhow::bail!(
+            "未检测到可用的 LLM Provider，请先配置 API Key（~/.peri/settings.json 或环境变量）"
+        );
+    };
+
+    let info = serve(config, Some(bundle)).await?;
     let lan = detect_lan_ip().unwrap_or_else(|| "0.0.0.0".to_string());
     // URL/token 必须终端可见（用户需在手机浏览器输入 token 登录）；tracing 路由到日志文件，故用 eprintln 直出
     eprintln!("Web UI: http://{lan}:{}/", info.port);
