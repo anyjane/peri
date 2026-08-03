@@ -145,7 +145,6 @@ pub async fn start_server(config: WebUiConfig) -> anyhow::Result<()> {
     eprintln!("Web UI: http://{lan}:{}/", info.port);
     eprintln!("token: {}", info.token);
     tracing::info!("Web UI: http://{lan}:{}/", info.port);
-    tracing::info!("token: {}", info.token);
     open_browser(&format!("http://{lan}:{}/", info.port));
     shutdown_signal().await;
     Ok(())
