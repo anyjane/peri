@@ -64,9 +64,9 @@ peri webui ──▶  peri-tui/src/webui/  (新模块，与 acp_server/ 平级)
 
 - 角色：ACP **server 侧** transport（等价 `MpscServerTransport`）
   - `recv()` → 浏览器发来的 JSON-RPC request/notification（`session/new` 等），由 WS reader task 解析填充 mpsc channel
-  - `send_request`/`send_notification` → 推送 `session_update`/`peri/agent_event`/`peri/*` 给浏览器
-  - `send_response` → 把 server 对浏览器请求的应答发回（request→response 关联在浏览器 JS 侧，Rust 侧无需 id 映射表）
-- 结构：`(sender, mpsc::Receiver<IncomingMessage>)`，与 `MpscServerTransport` 对称
+  - `send_request`/`send_notification` → 推送 `session_update`/`peri/agent_event`/`peri/*` 给浏览器；`send_request` 需要 pending map 做 id 关联（`RequestPermission`/`Elicitation` 是 server 发起、浏览器应答，reader task 把 Response 路由回 oneshot）
+  - `send_response` → 把 server 对浏览器请求的应答发回（浏览器自己的 request→response 关联在 JS 侧）
+- 结构：`(ws_sender, pending_map, next_id, mpsc::Receiver<IncomingMessage>)`，与 `MpscServerTransport` 对称（含 reader task + pending map）
 
 ### `build_acp_server_config` 抽取
 
