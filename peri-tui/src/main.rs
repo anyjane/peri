@@ -193,6 +193,16 @@ enum Commands {
     },
     /// 启动 Web PTY 终端服务
     Web,
+    /// 启动 Agent Web UI（移动端友好的对话界面）
+    #[command(name = "webui")]
+    WebUi {
+        /// 监听端口（默认 0 = 随机分配，env WEBUI_PORT）
+        #[arg(long, env = "WEBUI_PORT")]
+        port: Option<u16>,
+        /// 启用 HITL 审批模式（等同 --permission-mode default）
+        #[arg(long)]
+        approve: bool,
+    },
 }
 
 #[derive(Subcommand)]
@@ -462,6 +472,25 @@ fn main() -> Result<()> {
             })
             .map_err(|e| {
                 eprintln!("Web PTY server error: {e:#}");
+                std::process::exit(1);
+            })
+        }
+        Some(Commands::WebUi { port, approve }) => {
+            if approve {
+                std::env::set_var("YOLO_MODE", "false");
+            }
+            // 在创建 tokio runtime 之前初始化 tracing（对齐 run_tui 的初始化顺序）。
+            let _telemetry = peri_agent::telemetry::init_tracing("peri-webui");
+            let rt = tokio::runtime::Builder::new_multi_thread()
+                .worker_threads(4)
+                .thread_stack_size(4 * 1024 * 1024)
+                .enable_all()
+                .build()?;
+            rt.block_on(async {
+                peri_tui::webui::start_server(peri_tui::webui::WebUiConfig::from_cli(port)).await
+            })
+            .map_err(|e| {
+                eprintln!("Web UI server error: {e:#}");
                 std::process::exit(1);
             })
         }

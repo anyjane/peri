@@ -1,0 +1,197 @@
+//! webui HTTP/WS 服务器：token 登录 + 单客户端 ACP 接线。
+
+use std::sync::Arc;
+
+use axum::{
+    extract::{ws::WebSocketUpgrade, State},
+    http::{header, HeaderValue, StatusCode},
+    response::{IntoResponse, Response},
+    routing::{get, post},
+    Json, Router,
+};
+use serde::Deserialize;
+use serde_json::json;
+use tokio::sync::Mutex;
+
+use crate::acp_server::AcpServerBundle;
+use crate::webui::{login::LoginState, token, WebUiConfig};
+
+/// session cookie 名。
+pub const COOKIE_NAME: &str = "peri_web_sid";
+
+/// token 输入长度上限（防恒定时间比较被超长输入拖慢）。
+const MAX_TOKEN_LEN: usize = 128;
+
+/// serve 返回信息。
+pub struct ServeInfo {
+    pub port: u16,
+    pub token: String,
+}
+
+/// 共享服务状态。
+pub struct AppState {
+    pub token: String,
+    pub login: LoginState,
+    /// ACP server 配置（单客户端占用：take 后 /ws 拒绝新连接，连接关闭后 restore）
+    pub bundle: Mutex<Option<AcpServerBundle>>,
+}
+
+#[derive(Deserialize)]
+pub struct LoginBody {
+    pub token: String,
+}
+
+/// 启动 HTTP/WS 服务（后台运行），返回实际端口与 token。
+pub async fn serve(
+    config: WebUiConfig,
+    bundle: Option<AcpServerBundle>,
+) -> anyhow::Result<ServeInfo> {
+    let token = config.token.unwrap_or_else(token::generate_token);
+    let state = Arc::new(AppState {
+        token: token.clone(),
+        login: LoginState::new(),
+        bundle: Mutex::new(bundle),
+    });
+    let app = Router::new()
+        .route("/", get(index))
+        .route("/api/login", post(login_handler))
+        .route("/api/me", get(me_handler))
+        .route("/ws", get(ws_handler))
+        .with_state(state);
+    let listener = tokio::net::TcpListener::bind(format!("0.0.0.0:{}", config.port)).await?;
+    let port = listener.local_addr()?.port();
+    tokio::spawn(async move {
+        let _ = axum::serve(listener, app).await;
+    });
+    Ok(ServeInfo { port, token })
+}
+
+/// GET / → 嵌入的前端 HTML。
+pub async fn index() -> impl IntoResponse {
+    let html: &'static str = include_str!("index.html");
+    (
+        [(header::CONTENT_TYPE, HeaderValue::from_static("text/html; charset=utf-8"))],
+        html,
+    )
+}
+
+/// GET /api/me → 200（已登录）/ 401。
+pub async fn me_handler(
+    headers: axum::http::HeaderMap,
+    State(state): State<Arc<AppState>>,
+) -> StatusCode {
+    if cookie_valid(&headers, &state) {
+        StatusCode::OK
+    } else {
+        StatusCode::UNAUTHORIZED
+    }
+}
+
+/// POST /api/login → 校验 token，成功 Set-Cookie。
+pub async fn login_handler(
+    State(state): State<Arc<AppState>>,
+    Json(body): Json<LoginBody>,
+) -> Response {
+    if body.token.len() > MAX_TOKEN_LEN || !token::constant_time_eq(&state.token, &body.token) {
+        return (
+            StatusCode::UNAUTHORIZED,
+            Json(json!({"error": "invalid token"})),
+        )
+            .into_response();
+    }
+    let sid = state.login.create_session();
+    let cookie = format!("{COOKIE_NAME}={sid}; HttpOnly; Path=/");
+    (StatusCode::OK, [(header::SET_COOKIE, cookie)]).into_response()
+}
+
+/// GET /ws → cookie 校验后升级（Task 4 接线 WsTransport + run_acp_server）。
+pub async fn ws_handler(
+    headers: axum::http::HeaderMap,
+    _ws: WebSocketUpgrade,
+    State(state): State<Arc<AppState>>,
+) -> Response {
+    if !cookie_valid(&headers, &state) {
+        return StatusCode::UNAUTHORIZED.into_response();
+    }
+    StatusCode::NOT_IMPLEMENTED.into_response()
+}
+
+/// 从 Cookie header 解析并校验 session id。
+fn cookie_valid(headers: &axum::http::HeaderMap, state: &AppState) -> bool {
+    headers
+        .get(header::COOKIE)
+        .and_then(|v| v.to_str().ok())
+        .and_then(parse_cookie_sid)
+        .map(|sid| state.login.validate(&sid))
+        .unwrap_or(false)
+}
+
+/// 提取 `COOKIE_NAME=<sid>`。
+fn parse_cookie_sid(cookie: &str) -> Option<String> {
+    let prefix = format!("{COOKIE_NAME}=");
+    cookie
+        .split(';')
+        .map(str::trim)
+        .find_map(|part| part.strip_prefix(&prefix))
+        .map(|v| v.to_string())
+}
+
+/// 启动入口：App bootstrap + bundle + serve + 打印 URL/token。
+/// Task 1 暂不接 ACP bundle（serve 传 None），Task 2 补全。
+pub async fn start_server(config: WebUiConfig) -> anyhow::Result<()> {
+    let info = serve(config, None).await?;
+    let lan = detect_lan_ip().unwrap_or_else(|| "0.0.0.0".to_string());
+    tracing::info!("Web UI: http://{lan}:{}/", info.port);
+    tracing::info!("token: {}", info.token);
+    open_browser(&format!("http://{lan}:{}/", info.port));
+    shutdown_signal().await;
+    Ok(())
+}
+
+/// 探测出口网卡 IP（UDP connect 技巧，不产生真实流量）。
+fn detect_lan_ip() -> Option<String> {
+    use std::net::UdpSocket;
+    let socket = UdpSocket::bind("0.0.0.0:0").ok()?;
+    socket.connect("8.8.8.8:80").ok()?;
+    Some(socket.local_addr().ok()?.ip().to_string())
+}
+
+/// 尝试用系统默认浏览器打开 URL（失败静默）。
+fn open_browser(url: &str) {
+    let result = if cfg!(target_os = "macos") {
+        std::process::Command::new("open").arg(url).spawn()
+    } else if cfg!(target_os = "linux") {
+        std::process::Command::new("xdg-open").arg(url).spawn()
+    } else if cfg!(target_os = "windows") {
+        std::process::Command::new("cmd")
+            .args(["/C", "start", url])
+            .spawn()
+    } else {
+        return;
+    };
+    match result {
+        Ok(_) => tracing::info!("browser opened: {url}"),
+        Err(e) => tracing::warn!("failed to open browser: {e}"),
+    }
+}
+
+/// Ctrl+C / SIGTERM 优雅关闭。
+async fn shutdown_signal() {
+    let ctrl_c = async {
+        tokio::signal::ctrl_c().await.expect("install Ctrl+C handler");
+    };
+    #[cfg(unix)]
+    let terminate = async {
+        tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate())
+            .expect("install SIGTERM handler")
+            .recv()
+            .await;
+    };
+    #[cfg(not(unix))]
+    let terminate = std::future::pending::<()>();
+    tokio::select! {
+        _ = ctrl_c => {},
+        _ = terminate => {},
+    }
+    tracing::info!("shutdown signal received");
+}

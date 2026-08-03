@@ -1,0 +1,70 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Peri Web UI</title>
+<style>
+  :root { color-scheme: light dark; }
+  body { margin: 0; font-family: system-ui, -apple-system, sans-serif; background: #fafafa; }
+  @media (prefers-color-scheme: dark) {
+    body { background: #1a1a1a; color: #eee; }
+  }
+  .container { max-width: 640px; margin: 0 auto; padding: 16px; }
+  .card { background: #fff; border-radius: 12px; padding: 24px; box-shadow: 0 1px 4px rgba(0,0,0,.1); }
+  @media (prefers-color-scheme: dark) { .card { background: #242424; } }
+  input, button { font-size: 16px; padding: 12px; width: 100%; box-sizing: border-box; border-radius: 8px; border: 1px solid #ccc; }
+  @media (prefers-color-scheme: dark) { input, button { background: #333; color: #eee; border-color: #555; } }
+  button { margin-top: 12px; background: #2563eb; color: #fff; border: none; min-height: 44px; }
+  .error { color: #dc2626; margin-top: 8px; }
+  .hidden { display: none; }
+</style>
+</head>
+<body>
+<div class="container">
+  <div id="login-view">
+    <div class="card">
+      <h1>Peri Web UI</h1>
+      <p>请输入终端中显示的启动 token。</p>
+      <input id="token-input" type="text" inputmode="verbatim" autocomplete="off" placeholder="token">
+      <button id="login-btn">登录</button>
+      <div id="login-error" class="error hidden"></div>
+    </div>
+  </div>
+  <div id="chat-view" class="hidden">
+    <div class="card">
+      <p>已登录。对话界面将在后续版本启用。</p>
+    </div>
+  </div>
+</div>
+<script>
+// 登录流程：/api/me 判断登录态，未登录则提交 token 到 /api/login。
+async function init() {
+  const res = await fetch('/api/me');
+  const authed = res.ok;
+  document.getElementById('login-view').classList.toggle('hidden', authed);
+  document.getElementById('chat-view').classList.toggle('hidden', !authed);
+}
+document.getElementById('login-btn').addEventListener('click', async () => {
+  const token = document.getElementById('token-input').value.trim();
+  const errBox = document.getElementById('login-error');
+  errBox.classList.add('hidden');
+  const res = await fetch('/api/login', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ token })
+  });
+  if (res.ok) {
+    location.reload();
+  } else {
+    errBox.textContent = 'token 无效，请检查终端输出';
+    errBox.classList.remove('hidden');
+  }
+});
+document.getElementById('token-input').addEventListener('keydown', (e) => {
+  if (e.key === 'Enter') document.getElementById('login-btn').click();
+});
+init();
+</script>
+</body>
+</html>

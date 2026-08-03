@@ -74,6 +74,11 @@ pub struct AcpServerConfig {
     pub session_manager: peri_acp::session::SessionManager,
 }
 
+/// ACP server 装配产物：webui 与 run_tui 共用（builder 见 build_acp_server_bundle）。
+pub struct AcpServerBundle {
+    pub config: AcpServerConfig,
+}
+
 // ── Main server loop ────────────────────────────────────────────────────────
 
 type SharedSessions = Arc<tokio::sync::Mutex<HashMap<String, SessionState>>>;
