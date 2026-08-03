@@ -116,17 +116,19 @@ function escapeHtml(s) {
 }
 
 /** 迷你 Markdown 渲染（白名单）：代码围栏/行内代码/标题/粗体/斜体/列表/链接/引用。
- *  所有文本先 escapeHtml，只生成白名单标签，杜绝 XSS。 */
+ *  每行【先整体 escapeHtml】再在已转义文本上做白名单标签替换——纯文本段（含 `<img …>` 等
+ *  原始标签）经 innerHTML 渲染时只能是纯文本，杜绝 XSS。LLM/工具输出必须走此函数。 */
 function miniMarkdown(src) {
   const lines = String(src).split('\n');
   let html = '';
   let inCode = false, codeLang = '', codeBuf = [];
   let inList = false, listType = '';
+  // inline 接收【已转义】文本，只做白名单标签包裹，不再转义（避免双重转义）。
   const inline = (t) => t
-    .replace(/`([^`]+)`/g, (_, c) => '<code>' + escapeHtml(c) + '</code>')
-    .replace(/\*\*([^*]+)\*\*/g, (_, c) => '<strong>' + escapeHtml(c) + '</strong>')
-    .replace(/\*([^*]+)\*/g, (_, c) => '<em>' + escapeHtml(c) + '</em>')
-    .replace(/\[([^\]]+)\]\((https?:\/\/[^)\s]+)\)/g, (_, t, u) => '<a href="' + escapeHtml(u) + '" target="_blank" rel="noopener">' + escapeHtml(t) + '</a>');
+    .replace(/`([^`]+)`/g, (_, c) => '<code>' + c + '</code>')
+    .replace(/\*\*([^*]+)\*\*/g, (_, c) => '<strong>' + c + '</strong>')
+    .replace(/\*([^*]+)\*/g, (_, c) => '<em>' + c + '</em>')
+    .replace(/\[([^\]]+)\]\((https?:\/\/[^)\s]+)\)/g, (_, t, u) => '<a href="' + u + '" target="_blank" rel="noopener">' + t + '</a>');
   const closeList = () => { if (inList) { html += '</' + listType + '>'; inList = false; } };
   for (const raw of lines) {
     if (/^```/.test(raw)) {
@@ -138,7 +140,8 @@ function miniMarkdown(src) {
       continue;
     }
     if (inCode) { codeBuf.push(raw); continue; }
-    const t = raw.trim();
+    // 关键：整行先转义；escapeHtml 不影响 `*` `[]()` `#` `>` 等 markdown 语法字符
+    const t = escapeHtml(raw.trim());
     if (!t) { closeList(); continue; }
     if (/^#{1,3}\s/.test(t)) {
       closeList();
@@ -150,9 +153,9 @@ function miniMarkdown(src) {
     } else if (/^\d+\.\s/.test(t)) {
       if (!inList) { html += '<ol>'; inList = true; listType = 'ol'; }
       html += '<li>' + inline(t.replace(/^\d+\.\s*/, '')) + '</li>';
-    } else if (/^&gt;\s/.test(t) || /^>\s/.test(t)) {
+    } else if (/^&gt;\s/.test(t)) {
       closeList();
-      html += '<blockquote>' + inline(t.replace(/^&gt;\s*/, '').replace(/^>\s*/, '')) + '</blockquote>';
+      html += '<blockquote>' + inline(t.replace(/^&gt;\s*/, '')) + '</blockquote>';
     } else {
       closeList();
       html += '<p>' + inline(t) + '</p>';
@@ -217,6 +220,10 @@ const state = {
   curAssistant: null,      // 当前流式 assistant 气泡 DOM
   curAssistantText: '',    // 当前流式文本
   curAssistantEl: null,    // 文本容器（.md）
+  curThinking: null,       // 当前思考区块（details.thinking）
+  curThinkingText: '',     // 当前思考文本
+  curThinkingEl: null,     // 思考文本容器（.thinking-body）
+  compactBarEl: null,      // 当前压缩指示条（.compact-bar）
 };
 
 function setStatus(text) { $('status').textContent = text; }
@@ -280,26 +287,176 @@ function addErrorBubble(text) {
   scrollBottom();
 }
 
+/* ── 思考区块（agent_thought_chunk 流式追加）── */
+function ensureThinking() {
+  if (state.curThinking) return state.curThinking;
+  const details = document.createElement('details');
+  details.className = 'thinking';
+  const summary = document.createElement('summary');
+  summary.textContent = '思考过程';
+  const body = document.createElement('div');
+  body.className = 'thinking-body';
+  details.appendChild(summary);
+  details.appendChild(body);
+  messagesEl().appendChild(details);
+  state.curThinking = details;
+  state.curThinkingEl = body;
+  state.curThinkingText = '';
+  scrollBottom();
+  return details;
+}
+
+function addThinking(chunk) {
+  ensureThinking();
+  state.curThinkingText += chunk;
+  // 纯文本（.thinking-body 为 pre-wrap），不经 innerHTML，防 XSS
+  state.curThinkingEl.textContent = state.curThinkingText;
+  scrollBottom();
+}
+
+function finalizeThinking() {
+  state.curThinking = null;
+  state.curThinkingEl = null;
+  state.curThinkingText = '';
+}
+
+/* ── 工具卡片（tool_call / tool_call_update）── */
+function findToolCard(toolCallId) {
+  for (const c of messagesEl().querySelectorAll('.tool-card')) {
+    if (c.dataset.toolCallId === toolCallId) return c;
+  }
+  return null;
+}
+
+function addToolCard(toolCallId, title, rawInput) {
+  const details = document.createElement('details');
+  details.className = 'tool-card running';
+  details.dataset.toolCallId = toolCallId || '';
+  const summary = document.createElement('summary');
+  const body = document.createElement('div');
+  body.className = 'tool-body';
+  let inputText = '';
+  if (rawInput !== undefined && rawInput !== null && rawInput !== '') {
+    inputText = typeof rawInput === 'string' ? rawInput : JSON.stringify(rawInput);
+  }
+  summary.textContent = (title || 'tool') + (inputText ? '  ' + inputText : '');
+  details.appendChild(summary);
+  details.appendChild(body);
+  messagesEl().appendChild(details);
+  scrollBottom();
+  return details;
+}
+
+function finishToolCard(toolCallId, title, rawOutput, status) {
+  const card = findToolCard(toolCallId);
+  if (!card) return;
+  card.classList.remove('running');
+  const failed = status === 'failed';
+  if (failed) card.classList.add('error');
+  const summary = card.querySelector('summary');
+  if (summary && failed) {
+    const base = (title && title.trim()) ? title : ((summary.textContent.split('  ')[0]) || 'tool');
+    summary.textContent = '✗ ' + base;
+  }
+  const body = card.querySelector('.tool-body');
+  if (body) {
+    let out = '';
+    if (rawOutput !== undefined && rawOutput !== null && rawOutput !== '') {
+      out = typeof rawOutput === 'string' ? rawOutput : JSON.stringify(rawOutput, null, 2);
+    }
+    body.textContent = (failed ? '✗ ' : '') + out;
+  }
+  card.open = true;
+  scrollBottom();
+}
+
+/* ── 子代理区块（subagent_started / subagent_stopped）── */
+function addSubagent(agentName, instanceId) {
+  const details = document.createElement('details');
+  details.className = 'subagent';
+  details.dataset.instanceId = instanceId || '';
+  const summary = document.createElement('summary');
+  summary.textContent = '子代理 ' + (agentName || '?') + ' 运行中…';
+  const body = document.createElement('div');
+  details.appendChild(summary);
+  details.appendChild(body);
+  messagesEl().appendChild(details);
+  scrollBottom();
+  return details;
+}
+
+function finishSubagent(instanceId, agentName, result, isError) {
+  let el = null;
+  for (const n of messagesEl().querySelectorAll('.subagent')) {
+    if (n.dataset.instanceId === instanceId) { el = n; break; }
+  }
+  if (!el) return;
+  const summary = el.querySelector('summary');
+  if (summary) {
+    const name = (agentName && agentName.trim())
+      ? agentName
+      : summary.textContent.replace(' 运行中…', '').replace('子代理 ', '');
+    summary.textContent = '子代理 ' + name + ' ✓';
+  }
+  const body = el.querySelector('div');
+  if (body && result) {
+    body.textContent = (isError ? '✗ ' : '') + result;
+    el.open = true;
+  }
+  scrollBottom();
+}
+
+/* ── 压缩指示条（compact_started / compact_completed）── */
+function addCompactBar(text) {
+  let bar = state.compactBarEl;
+  if (!bar || !bar.isConnected) {
+    bar = document.createElement('div');
+    bar.className = 'compact-bar';
+    messagesEl().appendChild(bar);
+    state.compactBarEl = bar;
+  }
+  bar.textContent = text;
+  scrollBottom();
+  return bar;
+}
+
 /* ═══════════════ 事件映射 ═══════════════ */
+// peri/agent_event 只带 TUI 专用事件（Category ③）。标准事件（TextChunk/AiReasoning/
+// ToolStart/ToolEnd）经 session/update 通知走 registerHandlers 的 session/update 分支。
 function handleAgentEvent(event) {
+  if (!event || typeof event.type !== 'string') return;
   switch (event.type) {
-    case 'text_chunk':
-      appendAssistantText(event.value.chunk || '');
+    case 'subagent_started': {
+      const v = event.value || {};
+      addSubagent(v.agent_name, v.instance_id);
       break;
-    case 'state_snapshot':
-      // 整树重建（断线重连兜底）：v1 仅清空并提示
-      messagesEl().textContent = '';
-      addErrorBubble('[会话已重置]');
+    }
+    case 'subagent_stopped': {
+      const v = event.value || {};
+      finishSubagent(v.instance_id, v.agent_name, v.result, v.is_error);
       break;
-    case 'tool_start':   // Task 6
-    case 'tool_end':     // Task 6
-    case 'ai_reasoning': // Task 6
-    case 'subagent_started':
-    case 'subagent_stopped':
+    }
     case 'compact_started':
-    case 'compact_completed':
-      break; // 占位，Task 6 实现
+      addCompactBar('正在压缩上下文…');
+      break;
+    case 'compact_completed': {
+      const v = event.value || {};
+      const summary = (v.summary || '').trim();
+      addCompactBar('上下文压缩完成' + (summary ? '：' + (summary.length > 160 ? summary.slice(0, 160) + '…' : summary) : ''));
+      break;
+    }
+    case 'context_warning': {
+      const v = event.value || {};
+      addErrorBubble('上下文窗口警告：已使用 ' + v.used_tokens + '/' + v.total_tokens + ' tokens（' + Math.round(v.percentage || 0) + '%）');
+      break;
+    }
+    case 'state_snapshot':
+      // 消息历史快照，仅用于持久化/重连；流式渲染已由 session/update 覆盖。
+      // 必须忽略——绝不清屏、不提示（旧实现每轮清屏 + "[会话已重置]" 是 bug）。
+      break;
     default:
+      // llm_retrying / compact_error / rewind_completed / background_task_completed /
+      // bg_tool_step / lsp_diagnostics / agent_execution_failed 等：v1 忽略
       break;
   }
 }
@@ -330,16 +487,38 @@ function connect() {
 }
 
 function registerHandlers() {
+  // session/update：标准 ACP 通知，承载流式文本/思考/工具调用（对齐 acp_bridge.rs 的解析路径）
+  state.rpc.notifyHandlers['session/update'] = (params) => {
+    const update = (params && params.update) || {};
+    const type = update.sessionUpdate;
+    if (type === 'agent_message_chunk') {
+      const text = update.content && update.content.text;
+      if (typeof text === 'string' && text) appendAssistantText(text);
+    } else if (type === 'agent_thought_chunk') {
+      const text = update.content && update.content.text;
+      if (typeof text === 'string' && text) addThinking(text);
+    } else if (type === 'tool_call') {
+      addToolCard(update.toolCallId, update.title, update.rawInput);
+    } else if (type === 'tool_call_update') {
+      finishToolCard(update.toolCallId, update.title, update.rawOutput, update.status);
+    }
+    // plan / usage_update / 其他：v1 忽略
+  };
+  // peri/agent_event：仅 TUI 专用事件（StateSnapshot/SubAgent/Compact/ContextWarning 等）
   state.rpc.notifyHandlers['peri/agent_event'] = (params) => {
-    const ev = params.event !== undefined ? params.event : JSON.parse(params.event_json);
+    let ev = null;
+    try {
+      ev = params.event !== undefined ? params.event : JSON.parse(params.event_json);
+    } catch (e) { return; }
     handleAgentEvent(ev);
   };
   state.rpc.notifyHandlers['peri/agent_event_done'] = () => {
     finalizeAssistant();
+    finalizeThinking();
+    state.compactBarEl = null;
     setBusy(false);
     setStatus('已就绪');
   };
-  state.rpc.notifyHandlers['session/update'] = () => { /* 次要信息，v1 忽略 */ };
 }
 
 /* ═══════════════ 输入与发送 ═══════════════ */
@@ -351,6 +530,8 @@ async function sendMessage() {
   input.style.height = 'auto';
   addUserBubble(text);
   finalizeAssistant();
+  finalizeThinking();
+  state.compactBarEl = null;
   setBusy(true);
   setStatus('思考中…');
   try {
@@ -360,10 +541,14 @@ async function sendMessage() {
     });
     // 正常路径以 peri/agent_event_done 收尾；此处兜底
     finalizeAssistant();
+    finalizeThinking();
+    state.compactBarEl = null;
     setBusy(false);
     setStatus('已就绪');
   } catch (e) {
     finalizeAssistant();
+    finalizeThinking();
+    state.compactBarEl = null;
     setBusy(false);
     setStatus('出错');
     addErrorBubble('请求失败: ' + e.message);
