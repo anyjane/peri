@@ -48,6 +48,7 @@ pub(crate) struct SessionState {
 // ── Server config ────────────────────────────────────────────────────────────
 
 /// All cross-session configuration needed by the ACP server.
+#[derive(Clone)]
 pub struct AcpServerConfig {
     pub provider: Arc<parking_lot::RwLock<LlmProvider>>,
     pub peri_config: Arc<parking_lot::RwLock<PeriConfig>>,

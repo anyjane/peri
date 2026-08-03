@@ -17,6 +17,7 @@ headless = []
 
 [dev-dependencies]
 tempfile.workspace = true
+reqwest = { workspace = true }
 [dependencies]
 serde.workspace = true
 peri-agent = { path = "../peri-agent" }

@@ -3,18 +3,22 @@
 use std::sync::Arc;
 
 use axum::{
-    extract::{ws::WebSocketUpgrade, State},
+    extract::{
+        ws::{WebSocket, WebSocketUpgrade},
+        State,
+    },
     http::{header, HeaderValue, StatusCode},
     response::{IntoResponse, Response},
     routing::{get, post},
     Json, Router,
 };
+use futures_util::StreamExt;
 use serde::Deserialize;
 use serde_json::json;
 use tokio::sync::Mutex;
 
-use crate::acp_server::AcpServerBundle;
-use crate::webui::{login::LoginState, token, WebUiConfig};
+use crate::acp_server::{run_acp_server, AcpServerBundle, AcpServerConfig};
+use crate::webui::{login::LoginState, token, ws_transport::WsTransport, WebUiConfig};
 
 /// session cookie 名。
 pub const COOKIE_NAME: &str = "peri_web_sid";
@@ -26,6 +30,12 @@ const MAX_TOKEN_LEN: usize = 128;
 pub struct ServeInfo {
     pub port: u16,
     pub token: String,
+    /// 显式触发优雅关闭（e2e 测试用；生产路径由 serve 任务内部监听 SIGINT/SIGTERM）。
+    /// drop 该 Sender **不会**触发关闭，仅 `send(())` 会。
+    pub shutdown: tokio::sync::oneshot::Sender<()>,
+    /// serve 后台任务：内部监听 Ctrl+C/SIGTERM（或 `shutdown` 触发）执行 axum 优雅关闭。
+    /// `start_server` await 它确保连接排空后进程干净退出；e2e 测试 drop 即 detach（不阻塞）。
+    pub server_task: tokio::task::JoinHandle<()>,
 }
 
 /// 共享服务状态。
@@ -60,10 +70,35 @@ pub async fn serve(
         .with_state(state);
     let listener = tokio::net::TcpListener::bind(format!("0.0.0.0:{}", config.port)).await?;
     let port = listener.local_addr()?.port();
-    tokio::spawn(async move {
-        let _ = axum::serve(listener, app).await;
+    // 优雅关闭：serve 任务自身监听 Ctrl+C/SIGTERM（对齐 peri-web-pty/src/lib.rs:49-52 的
+    // with_graceful_shutdown(shutdown_signal()) 模式），触发 axum 停止接受新连接并排空存量连接；
+    // 同时支持显式 `shutdown` 触发（e2e 测试验证用，drop 不触发）。持有 JoinHandle 供
+    // start_server await，e2e 测试 drop 即 detach，不阻塞。
+    let (shutdown_tx, shutdown_rx) = tokio::sync::oneshot::channel::<()>();
+    let server_task = tokio::spawn(async move {
+        // 仅显式 send(()) 触发优雅关闭；Sender 被 drop（如 e2e 测试丢弃句柄）则永久等待，
+        // 不会导致服务器意外关闭。
+        let triggered = async move {
+            if shutdown_rx.await.is_err() {
+                std::future::pending::<()>().await;
+            }
+        };
+        let signal = async {
+            tokio::select! {
+                _ = triggered => {},
+                _ = shutdown_signal() => {},
+            }
+        };
+        let _ = axum::serve(listener, app)
+            .with_graceful_shutdown(signal)
+            .await;
     });
-    Ok(ServeInfo { port, token })
+    Ok(ServeInfo {
+        port,
+        token,
+        shutdown: shutdown_tx,
+        server_task,
+    })
 }
 
 /// GET / → 嵌入的前端 HTML。
@@ -104,16 +139,31 @@ pub async fn login_handler(
     (StatusCode::OK, [(header::SET_COOKIE, cookie)]).into_response()
 }
 
-/// GET /ws → cookie 校验后升级（Task 4 接线 WsTransport + run_acp_server）。
+/// GET /ws → cookie 校验 → 单客户端 take bundle → 升级为 WsTransport + run_acp_server。
 pub async fn ws_handler(
     headers: axum::http::HeaderMap,
-    _ws: WebSocketUpgrade,
+    ws: WebSocketUpgrade,
     State(state): State<Arc<AppState>>,
 ) -> Response {
     if !cookie_valid(&headers, &state) {
         return StatusCode::UNAUTHORIZED.into_response();
     }
-    StatusCode::NOT_IMPLEMENTED.into_response()
+    // 单客户端：take 成功才允许连接；失败（已被占用或 bundle 为 None）→ 409
+    let Some(bundle) = state.bundle.lock().await.take() else {
+        return StatusCode::CONFLICT.into_response();
+    };
+    let config = bundle.config;
+    ws.on_upgrade(move |socket| handle_socket(socket, state, config))
+}
+
+/// WS 连接生命周期：WsTransport + run_acp_server；连接关闭后 restore bundle。
+async fn handle_socket(socket: WebSocket, state: Arc<AppState>, config: AcpServerConfig) {
+    let (sink, stream) = socket.split();
+    let transport = WsTransport::new(sink, stream);
+    // run_acp_server 按值消费 cfg，clone 一份供其使用，保留原 config 用于连接关闭后 restore。
+    run_acp_server(Arc::new(transport), config.clone()).await;
+    // 释放单客户端占位，允许刷新后重连
+    *state.bundle.lock().await = Some(AcpServerBundle { config });
 }
 
 /// 从 Cookie header 解析并校验 session id。
@@ -172,7 +222,9 @@ pub async fn start_server(config: WebUiConfig) -> anyhow::Result<()> {
     eprintln!("token: {}", info.token);
     tracing::info!("Web UI: http://{lan}:{}/", info.port);
     open_browser(&format!("http://{lan}:{}/", info.port));
-    shutdown_signal().await;
+    // 优雅关闭：serve 任务内部监听 Ctrl+C/SIGTERM 并触发 axum 优雅关闭（排空存量连接），
+    // 这里 await 其 JoinHandle 直到服务器退出，保证进程干净退出（exit code 0）。
+    let _ = info.server_task.await;
     Ok(())
 }
 

@@ -3337,6 +3337,7 @@ dependencies = [
  "peri-widgets",
  "png",
  "ratatui",
+ "reqwest",
  "ring",
  "rmp-serde",
  "serde",
