@@ -532,7 +532,7 @@ function openModal(title, bodyNode, actions) {
 
 /* ── HITL 审批弹窗 ── */
 function showPermissionModal(id, params) {
-  const tc = params.toolCallUpdate || {};
+  const tc = params.toolCall || {};
   const rawInput = tc.rawInput !== undefined ? JSON.stringify(tc.rawInput) : '';
   const info = document.createElement('div');
   info.textContent = `${tc.title || '工具'} 请求权限\n\n${rawInput}`;
