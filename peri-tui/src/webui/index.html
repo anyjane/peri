@@ -45,6 +45,11 @@
   .msg .md p { margin: 0 0 8px; } .msg .md p:last-child { margin-bottom: 0; }
   .msg .md pre { background: rgba(0,0,0,.06); border: 1px solid var(--border); border-radius: 8px; padding: 10px; overflow-x: auto; font-size: 13px; }
   @media (prefers-color-scheme: dark) { .msg .md pre { background: rgba(0,0,0,.35); } }
+  .msg .md .code-block { position: relative; margin: 6px 0; }
+  .msg .md .code-block pre { margin: 0; }
+  .msg .md .copy-btn { position: absolute; top: 6px; right: 6px; background: rgba(128,128,128,.15); color: var(--muted); border: 1px solid var(--border); border-radius: 6px; padding: 2px 8px; font-size: 12px; cursor: pointer; opacity: 0; transition: opacity .15s; }
+  .msg .md .code-block:hover .copy-btn, .msg .md .copy-btn:focus-visible { opacity: 1; }
+  @media (prefers-color-scheme: dark) { .msg .md .copy-btn { background: rgba(255,255,255,.1); color: #e5e7eb; } }
   .msg .md code { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; }
   .msg .md :not(pre) > code { background: rgba(0,0,0,.06); border-radius: 4px; padding: 1px 4px; font-size: 13px; }
   .msg .md h1, .msg .md h2, .msg .md h3 { font-size: 16px; margin: 10px 0 6px; }
@@ -136,7 +141,7 @@ function miniMarkdown(src) {
       if (!inCode) { closeList(); inCode = true; codeLang = raw.slice(3).trim(); codeBuf = []; }
       else {
         inCode = false;
-        html += '<pre><code>' + escapeHtml(codeBuf.join('\n')) + '</code></pre>';
+        html += '<div class="code-block"><pre><code>' + escapeHtml(codeBuf.join('\n')) + '</code></pre></div>';
       }
       continue;
     }
@@ -163,8 +168,40 @@ function miniMarkdown(src) {
     }
   }
   closeList();
-  if (inCode) html += '<pre><code>' + escapeHtml(codeBuf.join('\n')) + '</code></pre>';
+  if (inCode) html += '<div class="code-block"><pre><code>' + escapeHtml(codeBuf.join('\n')) + '</code></pre></div>';
   return html;
+}
+
+/** 为消息内的每个代码块容器补“复制”按钮（createElement + textContent 构建，禁 innerHTML 拼按钮）。
+ *  点击复制 pre 的原始代码文本；navigator.clipboard 优先（http 局域网下可能不可用，回退 execCommand），
+ *  任何失败静默。miniMarkdown 每次流式渲染都会重建 DOM，故这里对已带按钮的容器跳过。 */
+function setupCopyButtons(container) {
+  for (const block of container.querySelectorAll('.code-block')) {
+    if (block.querySelector('.copy-btn')) continue;
+    const pre = block.querySelector('pre');
+    const btn = document.createElement('button');
+    btn.className = 'copy-btn';
+    btn.type = 'button';
+    btn.textContent = '复制';
+    btn.addEventListener('click', () => {
+      const code = pre ? pre.textContent : '';
+      if (navigator.clipboard && navigator.clipboard.writeText) {
+        navigator.clipboard.writeText(code).catch(() => {});
+        return;
+      }
+      try {
+        const ta = document.createElement('textarea');
+        ta.value = code;
+        ta.style.position = 'fixed';
+        ta.style.opacity = '0';
+        document.body.appendChild(ta);
+        ta.select();
+        document.execCommand('copy');
+        ta.remove();
+      } catch (e) { /* 静默 */ }
+    });
+    block.appendChild(btn);
+  }
 }
 
 /* ═══════════════ JSON-RPC over WebSocket ═══════════════ */
@@ -266,6 +303,7 @@ function appendAssistantText(chunk) {
   state.curAssistantText += chunk;
   // 流式渲染用 innerHTML（内容已通过 miniMarkdown 的 escapeHtml 白名单处理）
   state.curAssistantEl.innerHTML = miniMarkdown(state.curAssistantText);
+  setupCopyButtons(state.curAssistantEl);
   scrollBottom();
 }
 

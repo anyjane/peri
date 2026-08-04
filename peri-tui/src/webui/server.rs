@@ -17,7 +17,7 @@ use serde::Deserialize;
 use serde_json::json;
 use tokio::sync::Mutex;
 
-use crate::acp_server::{run_acp_server, AcpServerBundle, AcpServerConfig};
+use crate::acp_server::{run_acp_server, AcpServerBundle};
 use crate::webui::{login::LoginState, token, ws_transport::WsTransport, WebUiConfig};
 
 /// session cookie 名。
@@ -135,7 +135,7 @@ pub async fn login_handler(
             .into_response();
     }
     let sid = state.login.create_session();
-    let cookie = format!("{COOKIE_NAME}={sid}; HttpOnly; Path=/");
+    let cookie = format!("{COOKIE_NAME}={sid}; HttpOnly; Path=/; SameSite=Strict");
     (StatusCode::OK, [(header::SET_COOKIE, cookie)]).into_response()
 }
 
@@ -148,16 +148,21 @@ pub async fn ws_handler(
     if !cookie_valid(&headers, &state) {
         return StatusCode::UNAUTHORIZED.into_response();
     }
-    // 单客户端：take 成功才允许连接；失败（已被占用或 bundle 为 None）→ 409
-    let Some(bundle) = state.bundle.lock().await.take() else {
+    // 单客户端：先 is_some() 检查（不 take）→ 409；take 移入 on_upgrade 闭包，
+    // 避免握手阶段（101 之后、on_upgrade 执行之前）槽位被占后 upgrade 失败导致无法 restore。
+    if state.bundle.lock().await.is_none() {
         return StatusCode::CONFLICT.into_response();
-    };
-    let config = bundle.config;
-    ws.on_upgrade(move |socket| handle_socket(socket, state, config))
+    }
+    ws.on_upgrade(move |socket| handle_socket(socket, state))
 }
 
-/// WS 连接生命周期：WsTransport + run_acp_server；连接关闭后 restore bundle。
-async fn handle_socket(socket: WebSocket, state: Arc<AppState>, config: AcpServerConfig) {
+/// WS 连接生命周期：take bundle → WsTransport + run_acp_server；连接关闭后 restore bundle。
+async fn handle_socket(socket: WebSocket, state: Arc<AppState>) {
+    // 握手期间被其他连接 take（或 bundle 为 None）→ 静默关闭
+    let Some(bundle) = state.bundle.lock().await.take() else {
+        return;
+    };
+    let config = bundle.config;
     let (sink, stream) = socket.split();
     let transport = WsTransport::new(sink, stream);
     // run_acp_server 按值消费 cfg，clone 一份供其使用，保留原 config 用于连接关闭后 restore。
@@ -208,6 +213,9 @@ pub async fn start_server(config: WebUiConfig) -> anyhow::Result<()> {
         .join(".claude");
     app.services.plugin_data =
         Some(peri_middlewares::plugin::load_enabled_plugins_aggregated(&claude_dir));
+
+    // 后台初始化 MCP 连接池（不阻塞启动；对齐 TUI main.rs:674 的调用）
+    app.spawn_mcp_init();
 
     let Some(bundle) = crate::acp_server::build_acp_server_bundle(&app).await? else {
         anyhow::bail!(

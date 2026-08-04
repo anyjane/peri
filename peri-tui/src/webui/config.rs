@@ -29,9 +29,16 @@ mod tests {
 
     #[test]
     fn test_from_cli_无port时默认随机() {
+        // env 敏感：先移除 WEBUI_PORT 再恢复原值，避免测试间/与用户环境互相污染
+        let prev = std::env::var_os("WEBUI_PORT");
+        std::env::remove_var("WEBUI_PORT");
         let cfg = WebUiConfig::from_cli(None);
         assert_eq!(cfg.port, 0);
         assert!(cfg.token.is_none());
+        match prev {
+            Some(v) => std::env::set_var("WEBUI_PORT", v),
+            None => std::env::remove_var("WEBUI_PORT"),
+        }
     }
 
     #[test]
