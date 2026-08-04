@@ -156,6 +156,20 @@ fn render_second_row(f: &mut Frame, app: &App, area: Rect) {
         }
     }
 
+    // 通知消息（如 /localpaste 切换的临时提示）
+    if let Some((ref msg, until)) = app.global_ui.notification {
+        if std::time::Instant::now() < until {
+            if has_content {
+                left_spans.push(Span::styled(" · ", Style::default().fg(theme::MUTED)));
+            }
+            left_spans.push(Span::styled(
+                format!(" {}", msg),
+                Style::default().fg(theme::MUTED),
+            ));
+            has_content = true;
+        }
+    }
+
     // 后台任务指示器
     if !app.session_mgr.current().background_agents.is_empty() {
         if has_content {
@@ -447,6 +461,7 @@ fn render_second_row(f: &mut Frame, app: &App, area: Rect) {
                     ("/".to_string(), lc.tr("key-command")),
                     ("Shift+Enter".to_string(), lc.tr("key-newline")),
                     ("Ctrl+T".to_string(), lc.tr("key-switch-model")),
+                    ("Ctrl+P".to_string(), lc.tr("key-localpaste")),
                     ("Ctrl+U/D".to_string(), lc.tr("key-scroll")),
                 ]
             } else {
@@ -454,6 +469,7 @@ fn render_second_row(f: &mut Frame, app: &App, area: Rect) {
                     ("/".to_string(), lc.tr("key-command")),
                     ("Shift+Enter".to_string(), lc.tr("key-newline")),
                     ("Ctrl+T".to_string(), lc.tr("key-switch-model")),
+                    ("Ctrl+P".to_string(), lc.tr("key-localpaste")),
                 ]
             };
             format_hints(&hints, key_style, desc_style)

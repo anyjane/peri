@@ -33,6 +33,7 @@ pub fn default_registry() -> CommandRegistry {
     r.register(Box::new(session::loop_cmd::LoopCommand));
     r.register(Box::new(session::setup::SetupCommand));
     r.register(Box::new(session::bg::BgCommand));
+    r.register(Box::new(session::local_paste::LocalPasteCommand));
     r
 }
 

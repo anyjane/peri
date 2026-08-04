@@ -89,6 +89,11 @@ statusbar-mcp-ready =  MCP ready ({ $total } servers)
 statusbar-mcp-failed =  MCP failed: { $msg }
 statusbar-lsp-diag = diag: { $errors }E/{ $warnings }W
 
+# ---- Local Paste (Mouse Capture toggle) ----
+localpaste-enabled = Mouse Capture ON (mouse interaction available)
+localpaste-disabled = Mouse Capture OFF (native select-copy restored)
+localpaste-toggle-failed = Mouse Capture toggle failed (terminal not supported)
+
 # ---- Status Bar Shortcut Hints (main view) ----
 
 key-command = command
@@ -113,6 +118,7 @@ key-install = :Install
 key-tab = :Tab
 key-effort = :Effort
 key-switch-model = :Switch Model
+key-localpaste = :Toggle Paste
 
 # ---- Welcome Page ----
 

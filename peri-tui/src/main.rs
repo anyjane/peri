@@ -7,7 +7,7 @@ use clap::{Parser, Subcommand};
 use peri_acp::transport::mpsc::mpsc_transport_pair;
 use peri_tui::{
     acp_client::AcpTuiClient,
-    acp_server::{run_acp_server, AcpServerConfig},
+    acp_server::{build_acp_server_bundle, run_acp_server, AcpServerBundle},
     app::App,
     event, ui,
 };
@@ -193,6 +193,16 @@ enum Commands {
     },
     /// 启动 Web PTY 终端服务
     Web,
+    /// 启动 Agent Web UI（移动端友好的对话界面）
+    #[command(name = "webui")]
+    WebUi {
+        /// 监听端口（默认 0 = 随机分配，env WEBUI_PORT）
+        #[arg(long, env = "WEBUI_PORT")]
+        port: Option<u16>,
+        /// 启用 HITL 审批模式（等同 --permission-mode default）
+        #[arg(long)]
+        approve: bool,
+    },
 }
 
 #[derive(Subcommand)]
@@ -465,6 +475,25 @@ fn main() -> Result<()> {
                 std::process::exit(1);
             })
         }
+        Some(Commands::WebUi { port, approve }) => {
+            if approve {
+                std::env::set_var("YOLO_MODE", "false");
+            }
+            // 在创建 tokio runtime 之前初始化 tracing（对齐 run_tui 的初始化顺序）。
+            let _telemetry = peri_agent::telemetry::init_tracing("peri-webui");
+            let rt = tokio::runtime::Builder::new_multi_thread()
+                .worker_threads(4)
+                .thread_stack_size(4 * 1024 * 1024)
+                .enable_all()
+                .build()?;
+            rt.block_on(async {
+                peri_tui::webui::start_server(peri_tui::webui::WebUiConfig::from_cli(port)).await
+            })
+            .map_err(|e| {
+                eprintln!("Web UI server error: {e:#}");
+                std::process::exit(1);
+            })
+        }
     }
 }
 
@@ -688,118 +717,17 @@ async fn run_app(
 
     // ── Step 6-a: Setup ACP Server + Client ──────────────────────────────
     {
-        let provider = {
-            let cfg_guard = app.services.peri_config.read();
-            peri_tui::app::LlmProvider::from_config(&cfg_guard)
-        }
-        .or_else(peri_tui::app::LlmProvider::from_env);
-
-        if let Some(provider) = provider {
-            // Gather plugin configs
-            let plugin_skill_roots = app
-                .services
-                .plugin_data
-                .as_ref()
-                .map(|pd| pd.all_skill_roots.clone())
-                .unwrap_or_default();
-            let plugin_agent_dirs = app
-                .services
-                .plugin_data
-                .as_ref()
-                .map(|pd| pd.all_agent_dirs.clone())
-                .unwrap_or_default();
-            let plugin_lsp_servers = app
-                .services
-                .plugin_data
-                .as_ref()
-                .map(|pd| pd.all_lsp_servers.clone())
-                .unwrap_or_default();
-            let plugin_hooks = app
-                .services
-                .plugin_data
-                .as_ref()
-                .map(|pd| pd.all_hooks.clone())
-                .unwrap_or_default();
-
-            // Build hook groups from plugin hooks + global hooks + local hooks
-            let mut hook_groups: Vec<Vec<peri_middlewares::hooks::RegisteredHook>> = Vec::new();
-            if !plugin_hooks.is_empty() {
-                hook_groups.push(plugin_hooks);
-            }
-            let global_hooks = peri_middlewares::hooks::loader::load_global_settings_hooks();
-            if !global_hooks.is_empty() {
-                hook_groups.push(global_hooks);
-            }
-            let local_hooks =
-                peri_middlewares::hooks::loader::load_settings_local_hooks(&app.services.cwd);
-            if !local_hooks.is_empty() {
-                hook_groups.push(local_hooks);
-            }
-
-            let flat_hooks: Vec<peri_middlewares::hooks::RegisteredHook> =
-                hook_groups.iter().flatten().cloned().collect();
-            tracing::info!(
-                groups = hook_groups.len(),
-                total_hooks = flat_hooks.len(),
-                "Hook groups assembled for ACP server"
-            );
-
-            // Create session-level tool_search_index and shared_tools
-            let tool_search_index = Arc::new(peri_middlewares::tool_search::ToolSearchIndex::new());
-            let shared_tools = Arc::new(parking_lot::RwLock::new(std::collections::HashMap::new()));
-
-            // 构建 SessionManager：支撑 SubAgent cascade cancel 与 goal_state 跨 prompt 共享。
-            // TUI 本地仍维护 SessionState（history/frozen/agent_pool 等），SessionManager
-            // 只持有 AcpSession 元数据 + active_agents + goal_state。
-            //
-            // 关键：session_manager 与 server_config 共享同一 `Arc<RwLock<PeriConfig>>`，
-            // 与 ServiceRegistry.peri_config 也是同一 Arc —— Single Source of Truth。
-            let shared_peri_config = app.services.peri_config.clone();
-            // SessionManager 接收 `Arc<PeriConfig>`（frozen 快照），与 AcpServerConfig
-            // 的 `Arc<RwLock<PeriConfig>>` 不同：SessionManager 仅用于 cascade cancel
-            // 与 goal_state，不参与热更新，故传一份快照。
-            let session_manager_peri_config_snapshot =
-                Arc::new(app.services.peri_config.read().clone());
-            let session_manager = peri_acp::session::SessionManager::new(
-                app.services.thread_store.clone(),
-                provider.clone(),
-                session_manager_peri_config_snapshot,
-                app.services.permission_mode.clone(),
-                None,
-            );
-
-            let server_config = AcpServerConfig {
-                provider: Arc::new(parking_lot::RwLock::new(provider.clone())),
-                peri_config: shared_peri_config,
-                permission_mode: app.services.permission_mode.clone(),
-                cron_scheduler: Some(app.services.cron.scheduler.clone()),
-                mcp_pool: app.services.mcp_pool.clone(),
-                channel_state: app.services.channel_state.clone(),
-                plugin_skill_roots,
-                plugin_agent_dirs,
-                plugin_hooks: flat_hooks,
-                hook_groups,
-                plugin_lsp_servers,
-                tool_search_index: tool_search_index.clone(),
-                shared_tools: shared_tools.clone(),
-                thread_store: app.services.thread_store.clone(),
-                langfuse_session: {
-                    if let Some(config) = peri_acp::langfuse::LangfuseConfig::from_env() {
-                        tracing::info!("Langfuse tracing enabled (TUI mode)");
-                        peri_acp::langfuse::LangfuseSession::new(config)
-                            .await
-                            .map(Arc::new)
-                    } else {
-                        None
-                    }
-                },
-                config_path: peri_tui::config::config_path(),
-                session_manager,
-            };
+        // provider 构造 + 插件收集 + config 装配已抽取为共享函数
+        // build_acp_server_bundle（acp_server/mod.rs），run_tui 与 webui 同源复用。
+        if let Some(bundle) = build_acp_server_bundle(&app).await? {
+            // provider 已配置：接线 mpsc + AcpTuiClient。
+            // provider 未配置时 else 留空跳过 —— acp_client 保持 None，TUI 继续渲染
+            // （对齐原 `if let Some(provider)` 的跳过语义）。
+            let AcpServerBundle { config } = bundle;
 
             let (client_transport, server_transport) = mpsc_transport_pair();
             tokio::spawn(async move {
-                run_acp_server(Arc::new(server_transport), server_config).await;
+                run_acp_server(Arc::new(server_transport), config).await;
             });
 
             let (acp_client, notification_rx) = AcpTuiClient::new(client_transport);

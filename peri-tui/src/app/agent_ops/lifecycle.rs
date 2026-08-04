@@ -95,6 +95,24 @@ impl App {
             }
             self.render_rebuild();
         }
+        // 插入轮次分隔符：在每次 Agent 回复完成后、下一次用户输入之前，
+        // 显示上一轮的用户输入文本（截断至 64 字符）。
+        let prev_input = self
+            .session_mgr
+            .current()
+            .metadata
+            .last_human_message
+            .clone()
+            .unwrap_or_default();
+        if !prev_input.is_empty() {
+            let divider = crate::ui::message_view::MessageViewModel::turn_divider(prev_input);
+            self.session_mgr
+                .current_mut()
+                .messages
+                .view_messages
+                .push(divider);
+            self.render_rebuild();
+        }
         // 后台任务：保持通道存活
         if !self.session_mgr.current_mut().background_agents.is_empty() {
             self.session_mgr

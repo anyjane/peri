@@ -88,6 +88,11 @@ statusbar-mcp-ready =  MCP 就绪 ({ $total } 个服务器)
 statusbar-mcp-failed =  MCP 失败: { $msg }
 statusbar-lsp-diag = 诊断: { $errors }E/{ $warnings }W
 
+# ---- Local Paste (Mouse Capture 切换) ----
+localpaste-enabled = Mouse Capture 已开启（鼠标交互可用）
+localpaste-disabled = Mouse Capture 已关闭（终端原生选中复制已恢复）
+localpaste-toggle-failed = Mouse Capture 切换失败（终端不支持）
+
 # ---- Status Bar Shortcut Hints (main view) ----
 
 key-command = 命令
@@ -112,6 +117,7 @@ key-install = :安装
 key-tab = :切换
 key-effort = :力度
 key-switch-model = :切换模型
+key-localpaste = :切换粘贴
 
 # ---- Welcome Page ----
 

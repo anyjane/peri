@@ -21,6 +21,9 @@ pub const WARNING: Color = Color::Rgb(255, 193, 7);
 /// 明亮红 — 错误/拒绝 #FF6B80
 pub const ERROR: Color = Color::Rgb(255, 107, 128);
 
+/// 暗红 — 轮次分隔符/次要边框 #A04040
+pub const DARK_RED: Color = Color::Rgb(160, 64, 64);
+
 /// 标准紫 — 推理/CoT 思考内容 #A2A9E4
 pub const THINKING: Color = Color::Rgb(162, 169, 228);
 

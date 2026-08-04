@@ -71,9 +71,6 @@ impl AtMentionState {
         let before_cursor = &text[..cursor_pos];
         let at_pos = before_cursor.rfind('@')?;
         let query = &before_cursor[at_pos + '@'.len_utf8()..];
-        if query.is_empty() {
-            return None;
-        }
         if at_pos > 0 {
             let char_before = before_cursor[..at_pos].chars().next_back().unwrap();
             if !char_before.is_whitespace() && char_before != '\n' {
@@ -107,6 +104,9 @@ impl AtMentionState {
         self.empty_message = None;
 
         if self.query.is_empty() {
+            // @ 后无输入：列出 cwd 所有条目
+            let cwd = self.cwd.clone();
+            self.refresh_candidates_with_query(&cwd, "");
             return;
         }
 
@@ -254,7 +254,10 @@ mod tests {
     #[test]
     fn test_detect_at_sign_only() {
         let result = AtMentionState::detect("看 @", "看 @".len());
-        assert!(result.is_none(), "@ 后无内容应返回 None");
+        assert!(result.is_some(), "@ 后无内容应返回 Some(\"\")");
+        let (query, pos) = result.unwrap();
+        assert_eq!(query, "");
+        assert_eq!(pos, "看 ".len());
     }
 
     #[test]

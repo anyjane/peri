@@ -1,13 +1,14 @@
 use ratatui::crossterm::event::KeyCode;
+use ratatui::crossterm::execute;
 
 use super::super::Action;
 use super::{
     SHORTCUT_BG_BAR, SHORTCUT_CTRL_CYCLE_MODE, SHORTCUT_CTRL_CYCLE_PROVIDER, SHORTCUT_CYCLE_MODE,
-    SHORTCUT_CYCLE_PROVIDER,
+    SHORTCUT_CYCLE_PROVIDER, SHORTCUT_LOCAL_PASTE,
 };
 use crate::app::{App, MessageViewModel};
 
-/// 处理全局快捷键：BackTab（权限循环）、Ctrl+B（bg bar）、Ctrl+T（模型切换）、Ctrl+Shift+T（Provider 切换）、Ctrl+O（diff 切换）
+/// 处理全局快捷键：BackTab（权限循环）、Ctrl+B（bg bar）、Ctrl+P（localpaste）、Ctrl+T（模型切换）、Ctrl+Shift+T（Provider 切换）、Ctrl+O（diff 切换）
 pub(super) fn handle_shortcuts(
     app: &mut App,
     key_event: &ratatui::crossterm::event::KeyEvent,
@@ -37,6 +38,38 @@ pub(super) fn handle_shortcuts(
         if !app.session_mgr.current_mut().background_agents.is_empty() {
             app.session_mgr.current_mut().ui.bg_bar_cursor = Some(0);
         }
+        return Some(Action::Redraw);
+    }
+
+    // Ctrl+P: toggle /localpaste (Mouse Capture)
+    if SHORTCUT_LOCAL_PASTE.matches(key_event) {
+        let new_state = !app.global_ui.mouse_capture_enabled;
+        let result = if new_state {
+            execute!(std::io::stdout(), ratatui::crossterm::event::EnableMouseCapture)
+                .map(|_| ())
+                .inspect_err(|e| tracing::warn!("EnableMouseCapture failed: {e}"))
+        } else {
+            execute!(std::io::stdout(), ratatui::crossterm::event::DisableMouseCapture)
+                .map(|_| ())
+                .inspect_err(|e| tracing::warn!("DisableMouseCapture failed: {e}"))
+        };
+
+        if result.is_err() {
+            app.global_ui.notify(
+                app.services.lc.tr("localpaste-toggle-failed"),
+                3,
+            );
+            return Some(Action::Redraw);
+        }
+
+        app.global_ui.mouse_capture_enabled = new_state;
+
+        let msg = if new_state {
+            app.services.lc.tr("localpaste-enabled")
+        } else {
+            app.services.lc.tr("localpaste-disabled")
+        };
+        app.global_ui.notify(msg, 5);
         return Some(Action::Redraw);
     }
 

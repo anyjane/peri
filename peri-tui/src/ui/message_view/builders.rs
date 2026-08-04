@@ -111,4 +111,15 @@ impl MessageViewModel {
         vm.recompute_hash();
         vm
     }
+
+    /// 创建轮次分隔符，content 为上一轮用户输入文本（截断至 64 字符）
+    pub fn turn_divider(input: String) -> Self {
+        let truncated: String = input.chars().take(64).collect();
+        let mut vm = MessageViewModel::TurnDivider {
+            content: truncated,
+            content_hash: 0,
+        };
+        vm.recompute_hash();
+        vm
+    }
 }

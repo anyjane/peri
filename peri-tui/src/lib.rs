@@ -23,6 +23,7 @@ pub mod sync;
 pub mod thread;
 pub mod ui;
 pub mod update;
+pub mod webui;
 
 #[cfg(test)]
 mod alloc_config_test;

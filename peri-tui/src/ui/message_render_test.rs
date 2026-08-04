@@ -277,3 +277,65 @@
         assert!(first_text.contains("\u{276f}"), "普通消息应有 ❯ 前缀");
         assert!(first_text.contains("Hello"), "应包含原始内容");
     }
+
+    // ─── TurnDivider 渲染测试 ────────────────────────────────
+
+    #[test]
+    fn test_turn_divider_builder_truncates_64_chars() {
+        let long_input = "a".repeat(100);
+        let vm = MessageViewModel::turn_divider(long_input);
+        if let MessageViewModel::TurnDivider { content, .. } = &vm {
+            assert_eq!(
+                content.chars().count(),
+                64,
+                "TurnDivider content should be truncated to 64 chars"
+            );
+        } else {
+            panic!("Expected TurnDivider variant");
+        }
+    }
+
+    #[test]
+    fn test_turn_divider_short_input_untouched() {
+        let short_input = "write code for X".to_string();
+        let vm = MessageViewModel::turn_divider(short_input.clone());
+        if let MessageViewModel::TurnDivider { content, .. } = &vm {
+            assert_eq!(content, &short_input, "Short input should not be truncated");
+        } else {
+            panic!("Expected TurnDivider variant");
+        }
+    }
+
+    #[test]
+    fn test_turn_divider_renders_three_lines() {
+        let vm = MessageViewModel::turn_divider("hello".to_string());
+        let lines = render_view_model(&vm, Some(1), 80, false);
+        assert_eq!(
+            lines.len(),
+            3,
+            "TurnDivider should render exactly 3 lines"
+        );
+
+        // Line 1: top separator
+        let line1: String = lines[0].spans.iter().map(|s| s.content.clone()).collect();
+        assert!(
+            line1.contains("turn end"),
+            "Line 1 should contain 'turn end': {}",
+            line1
+        );
+
+        // Line 2: user input
+        let line2: String = lines[1].spans.iter().map(|s| s.content.clone()).collect();
+        assert_eq!(
+            line2, "hello",
+            "Line 2 should show user input"
+        );
+
+        // Line 3: bottom separator
+        let line3: String = lines[2].spans.iter().map(|s| s.content.clone()).collect();
+        assert!(
+            line3.contains("turn end"),
+            "Line 3 should contain 'turn end': {}",
+            line3
+        );
+    }

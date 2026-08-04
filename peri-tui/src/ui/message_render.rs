@@ -628,6 +628,17 @@ pub fn render_view_model(
 
             lines
         }
+        MessageViewModel::TurnDivider { content, .. } => {
+            let line = "==================== turn end =====================";
+            vec![
+                Line::from(Span::styled(line, Style::default().fg(theme::DARK_RED))),
+                Line::from(Span::styled(
+                    content.clone(),
+                    Style::default().fg(theme::MUTED),
+                )),
+                Line::from(Span::styled(line, Style::default().fg(theme::DARK_RED))),
+            ]
+        }
     }
 }
 

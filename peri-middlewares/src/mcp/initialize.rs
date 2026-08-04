@@ -237,6 +237,7 @@ impl McpClientPool {
                     let peer = rs.peer().clone();
                     let channel_capable = peer
                         .peer_info()
+                        .as_ref()
                         .and_then(|info| info.capabilities.experimental.as_ref())
                         .and_then(|exp| exp.get("claude/channel"))
                         .is_some();
@@ -513,6 +514,7 @@ impl McpClientPool {
                     let peer = rs.peer().clone();
                     let channel_capable = peer
                         .peer_info()
+                        .as_ref()
                         .and_then(|info| info.capabilities.experimental.as_ref())
                         .and_then(|exp| exp.get("claude/channel"))
                         .is_some();
