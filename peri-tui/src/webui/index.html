@@ -501,6 +501,143 @@ function connect() {
   ws.onerror = () => { /* onclose 会触发 */ };
 }
 
+/* ── 弹窗基础设施 ── */
+function openModal(title, bodyNode, actions) {
+  const mask = document.createElement('div');
+  mask.className = 'modal-mask';
+  const modal = document.createElement('div');
+  modal.className = 'modal';
+  const h = document.createElement('h3');
+  h.textContent = title;
+  const body = document.createElement('div');
+  body.className = 'modal-body';
+  if (typeof bodyNode === 'string') body.textContent = bodyNode;
+  else body.appendChild(bodyNode);
+  modal.appendChild(h);
+  modal.appendChild(body);
+  const actionsEl = document.createElement('div');
+  actionsEl.className = 'actions';
+  for (const a of actions) {
+    const btn = document.createElement('button');
+    btn.className = a.kind || 'secondary';
+    btn.textContent = a.label;
+    btn.addEventListener('click', () => { mask.remove(); a.onClick(); });
+    actionsEl.appendChild(btn);
+  }
+  modal.appendChild(actionsEl);
+  mask.appendChild(modal);
+  document.body.appendChild(mask);
+  return mask;
+}
+
+/* ── HITL 审批弹窗 ── */
+function showPermissionModal(id, params) {
+  const tc = params.toolCallUpdate || {};
+  const rawInput = tc.rawInput !== undefined ? JSON.stringify(tc.rawInput) : '';
+  const info = document.createElement('div');
+  info.textContent = `${tc.title || '工具'} 请求权限\n\n${rawInput}`;
+  openModal('工具审批', info, [
+    { label: '拒绝', kind: 'danger', onClick: () => state.rpc.respond(id, { outcome: { outcome: 'selected', optionId: 'reject_once' } }) },
+    { label: '允许', kind: 'primary', onClick: () => state.rpc.respond(id, { outcome: { outcome: 'selected', optionId: 'allow_once' } }) },
+  ]);
+}
+
+/* ── AskUser 弹窗 ── */
+function showElicitationModal(id, params) {
+  const schema = params.requestedSchema || {};
+  const props = schema.properties || {};
+  const propIds = Object.keys(props);
+  const form = document.createElement('div');
+  form.className = 'options';
+  const controls = {}; // propId → 收集值函数
+  const optionList = (p) => {
+    // 单选：p.oneOf；多选：p.items.anyOf / p.items.oneOf（对齐 transport_broker.rs:283-296）
+    const arr = (p.oneOf || (p.items && (p.items.anyOf || p.items.oneOf)) || []);
+    return arr.map((o) => ({ value: o.const !== undefined ? o.const : o.title, label: o.title || o.const, desc: o.description }));
+  };
+  for (const pid of propIds) {
+    const p = props[pid] || {};
+    const title = document.createElement('div');
+    title.style.fontWeight = '600';
+    title.style.margin = '10px 0 4px';
+    title.textContent = p.title || pid;
+    form.appendChild(title);
+    if (p.description) {
+      const desc = document.createElement('div');
+      desc.style.fontSize = '13px';
+      desc.style.color = 'var(--muted)';
+      desc.textContent = p.description;
+      form.appendChild(desc);
+    }
+    const opts = optionList(p);
+    if (p.type === 'array' && opts.length > 0) {
+      // 多选（items.anyOf）
+      const group = document.createElement('div');
+      const boxes = [];
+      for (const o of opts) {
+        const l = document.createElement('label');
+        const c = document.createElement('input');
+        c.type = 'checkbox'; c.value = o.value;
+        l.appendChild(c);
+        l.appendChild(document.createTextNode(o.label));
+        if (o.desc) {
+          const d = document.createElement('div');
+          d.style.fontSize = '12px'; d.style.color = 'var(--muted)';
+          d.textContent = o.desc;
+          l.appendChild(d);
+        }
+        group.appendChild(l);
+        boxes.push(c);
+      }
+      form.appendChild(group);
+      controls[pid] = () => boxes.filter((b) => b.checked).map((b) => b.value);
+    } else if (opts.length > 0) {
+      // 单选（oneOf）
+      const group = document.createElement('div');
+      const radios = opts.map((o, i) => {
+        const l = document.createElement('label');
+        const r = document.createElement('input');
+        r.type = 'radio'; r.name = pid; r.value = o.value;
+        if (i === 0) r.checked = true;
+        l.appendChild(r);
+        l.appendChild(document.createTextNode(o.label));
+        if (o.desc) {
+          const d = document.createElement('div');
+          d.style.fontSize = '12px'; d.style.color = 'var(--muted)';
+          d.textContent = o.desc;
+          l.appendChild(d);
+        }
+        group.appendChild(l);
+        return r;
+      });
+      form.appendChild(group);
+      controls[pid] = () => { const c = group.querySelector('input:checked'); return c ? c.value : ''; };
+    } else {
+      // 文本输入
+      const input = document.createElement('input');
+      input.type = 'text';
+      input.style.width = '100%';
+      input.style.minHeight = '44px';
+      input.style.marginTop = '6px';
+      form.appendChild(input);
+      controls[pid] = () => input.value;
+    }
+  }
+  openModal('请回答', form, [
+    { label: '跳过', kind: 'secondary', onClick: () => state.rpc.respond(id, { action: 'decline' }) },
+    { label: '提交', kind: 'primary', onClick: () => {
+        const content = {};
+        for (const pid of propIds) {
+          const v = controls[pid]();
+          if (v !== null && v !== undefined && v !== '' && !(Array.isArray(v) && v.length === 0)) {
+            content[pid] = v;
+          }
+        }
+        state.rpc.respond(id, { action: 'accept', content });
+      } },
+  ]);
+}
+
 function registerHandlers() {
   // session/update：标准 ACP 通知，承载流式文本/思考/工具调用（对齐 acp_bridge.rs 的解析路径）
   state.rpc.notifyHandlers['session/update'] = (params) => {
@@ -535,6 +672,13 @@ function registerHandlers() {
     state.compactBarEl = null;
     setBusy(false);
     setStatus('已就绪');
+  };
+  // server → client 的 request：HITL 审批 / AskUser（浏览器必须 respond，否则 server 挂起）
+  state.rpc.requestHandlers['session/request_permission'] = (id, params) => {
+    showPermissionModal(id, params);
+  };
+  state.rpc.requestHandlers['elicitation/create'] = (id, params) => {
+    showElicitationModal(id, params);
   };
 }
 
