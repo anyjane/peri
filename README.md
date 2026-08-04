@@ -42,6 +42,8 @@ One **13 MB binary**, **~50 MB of RAM**, **98% cache hits**. Bring your own API 
   - `agm install` any skill or agent. One lockfile, any tool
 - 🌐 **Web Terminal (`peri web`)**
   - Browser-based remote shell, one command. xterm.js + multi-pane split, auto open browser
+- 📱 **Agent Web UI (`peri webui`)**
+  - Mobile-friendly agent chat UI in the browser. Run `peri webui` (add `--approve` for HITL approvals); enter the token printed at startup to log in, then open the printed LAN URL from your phone on the same Wi-Fi to chat with the agent on the go
 - 🔧 **Built-in LSP & observability**
   - Language-aware intelligence out of the box. Langfuse traces, token usage, cache monitor
 
