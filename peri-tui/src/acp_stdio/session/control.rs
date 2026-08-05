@@ -1,6 +1,12 @@
-//! 会话控制：list / cancel / close。
+//! 会话控制：list / cancel / close / delete / rename。
 
-use agent_client_protocol::schema::v1::{ListSessionsRequest, ListSessionsResponse};
+use agent_client_protocol::{
+    Client, ConnectionTo, Error, Handled, Responder, UntypedMessage,
+    schema::v1::{
+        ListSessionsRequest, ListSessionsResponse, SessionId, SessionInfoUpdate,
+        SessionNotification, SessionUpdate,
+    },
+};
 
 use super::super::context::StdioContext;
 
@@ -44,4 +50,182 @@ pub(crate) async fn handle_close(ctx: &StdioContext, session_id: &str) {
     }
     // 同步从 SessionManager 移除 AcpSession 记录（取消所有 cascade 子 agent）
     let _ = ctx.session_manager.close_session(session_id).await;
+}
+
+/// session/delete 核心逻辑：close（cancel + cascade）+ 持久化删除。
+///
+/// 经 `UntypedMessage` 注册，仅处理 `session/delete`，其余方法透传。
+pub(crate) async fn handle_delete(
+    ctx: &StdioContext,
+    req: UntypedMessage,
+    responder: Responder<serde_json::Value>,
+) -> Result<Handled<(UntypedMessage, Responder<serde_json::Value>)>, Error> {
+    if req.method() != "session/delete" {
+        return Ok(Handled::No {
+            message: (req, responder),
+            retry: false,
+        });
+    }
+
+    let session_id = req
+        .params()
+        .get("sessionId")
+        .and_then(|v| v.as_str())
+        .unwrap_or("")
+        .to_string();
+    if session_id.is_empty() {
+        return Err(Error::invalid_request().data("missing sessionId"));
+    }
+
+    // 活跃会话：cancel + cascade 关闭（复用 close 语义）
+    handle_close(ctx, &session_id).await;
+
+    ctx.thread_store
+        .delete_thread(&session_id)
+        .await
+        .map_err(|e| Error::internal_error().data(format!("Failed to delete session: {e}")))?;
+    tracing::info!(session_id = %session_id, "Session deleted from store");
+
+    let _ = responder.respond(serde_json::json!({ "deleted": true, "sessionId": session_id }));
+    Ok(Handled::Yes)
+}
+
+/// session/list_workspaces 核心逻辑：从 ThreadStore 按 cwd 去重统计。
+///
+/// 经 `UntypedMessage` 注册，仅处理 `session/list_workspaces`，其余方法透传。
+pub(crate) async fn handle_list_workspaces(
+    ctx: &StdioContext,
+    req: UntypedMessage,
+    responder: Responder<serde_json::Value>,
+) -> Result<Handled<(UntypedMessage, Responder<serde_json::Value>)>, Error> {
+    if req.method() != "session/list_workspaces" {
+        return Ok(Handled::No {
+            message: (req, responder),
+            retry: false,
+        });
+    }
+
+    let resp = peri_acp::dispatch::list_workspaces(ctx.thread_store.as_ref())
+        .await
+        .map_err(|e| Error::internal_error().data(e))?;
+    let _ = responder.respond(resp);
+    Ok(Handled::Yes)
+}
+
+/// session/list_files 核心逻辑：结构化目录树列举。
+///
+/// 经 `UntypedMessage` 注册，仅处理 `session/list_files`，其余方法透传。
+pub(crate) async fn handle_list_files(
+    _ctx: &StdioContext,
+    req: UntypedMessage,
+    responder: Responder<serde_json::Value>,
+) -> Result<Handled<(UntypedMessage, Responder<serde_json::Value>)>, Error> {
+    if req.method() != "session/list_files" {
+        return Ok(Handled::No {
+            message: (req, responder),
+            retry: false,
+        });
+    }
+
+    let params = req.params();
+    let cwd = params.get("cwd").and_then(|v| v.as_str()).unwrap_or(".");
+    let path = params.get("path").and_then(|v| v.as_str());
+    let max_depth = params
+        .get("max_depth")
+        .and_then(|v| v.as_u64())
+        .map(|d| d as usize);
+    let name_filter = params.get("name_filter").and_then(|v| v.as_str());
+
+    let resp = peri_acp::dispatch::list_files(cwd, path, max_depth, name_filter)
+        .map_err(|e| Error::internal_error().data(e))?;
+    let _ = responder.respond(resp);
+    Ok(Handled::Yes)
+}
+
+/// session/read_file 核心逻辑：读取文件内容（支持行范围）。
+///
+/// 经 `UntypedMessage` 注册，仅处理 `session/read_file`，其余方法透传。
+pub(crate) async fn handle_read_file(
+    _ctx: &StdioContext,
+    req: UntypedMessage,
+    responder: Responder<serde_json::Value>,
+) -> Result<Handled<(UntypedMessage, Responder<serde_json::Value>)>, Error> {
+    if req.method() != "session/read_file" {
+        return Ok(Handled::No {
+            message: (req, responder),
+            retry: false,
+        });
+    }
+
+    let params = req.params();
+    let cwd = params.get("cwd").and_then(|v| v.as_str()).unwrap_or(".");
+    let path = params
+        .get("path")
+        .and_then(|v| v.as_str())
+        .ok_or_else(|| Error::invalid_request().data("missing path"))?;
+    let offset = params
+        .get("offset")
+        .and_then(|v| v.as_u64())
+        .map(|n| n as usize);
+    let limit = params
+        .get("limit")
+        .and_then(|v| v.as_u64())
+        .map(|n| n as usize);
+
+    let resp = peri_acp::dispatch::read_file(cwd, path, offset, limit)
+        .map_err(|e| Error::internal_error().data(e))?;
+    let _ = responder.respond(resp);
+    Ok(Handled::Yes)
+}
+
+/// session/rename 核心逻辑：更新标题 + 推送 `session/update` 通知。
+///
+/// 经 `UntypedMessage` 注册，仅处理 `session/rename`，其余方法透传。
+pub(crate) async fn handle_rename(
+    ctx: &StdioContext,
+    req: UntypedMessage,
+    responder: Responder<serde_json::Value>,
+    cx: ConnectionTo<Client>,
+) -> Result<Handled<(UntypedMessage, Responder<serde_json::Value>)>, Error> {
+    if req.method() != "session/rename" {
+        return Ok(Handled::No {
+            message: (req, responder),
+            retry: false,
+        });
+    }
+
+    let session_id = req
+        .params()
+        .get("sessionId")
+        .and_then(|v| v.as_str())
+        .unwrap_or("")
+        .to_string();
+    let title = req
+        .params()
+        .get("title")
+        .and_then(|v| v.as_str())
+        .unwrap_or("")
+        .to_string();
+    if session_id.is_empty() || title.is_empty() {
+        return Err(Error::invalid_request().data("missing sessionId or title"));
+    }
+
+    ctx.thread_store
+        .update_title(&session_id, &title)
+        .await
+        .map_err(|e| Error::internal_error().data(format!("Failed to rename session: {e}")))?;
+
+    // 通过 session/update 通知推送新的标题给外部客户端
+    let info = SessionInfoUpdate::new()
+        .updated_at(chrono::Utc::now().to_rfc3339())
+        .title(title.clone());
+    let notif = SessionNotification::new(
+        SessionId::new(&*session_id),
+        SessionUpdate::SessionInfoUpdate(info),
+    );
+    let _ = cx.send_notification(notif);
+
+    tracing::info!(session_id = %session_id, title = %title, "Session renamed");
+    let _ = responder.respond(serde_json::json!({ "sessionId": session_id, "title": title }));
+    Ok(Handled::Yes)
 }

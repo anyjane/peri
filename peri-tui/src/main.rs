@@ -1,11 +1,11 @@
 use anyhow::Result;
 use clap::{Parser, Subcommand};
+use peri_tui::acp_stdio::run_acp_stdio;
 
 #[cfg(not(target_os = "windows"))]
 #[global_allocator]
 static GLOBAL: tikv_jemallocator::Jemalloc = tikv_jemallocator::Jemalloc;
 
-mod acp_stdio;
 mod cli_args;
 mod cli_plugin;
 mod cli_print;
@@ -117,7 +117,7 @@ enum Commands {
         #[command(subcommand)]
         action: PluginAction,
     },
-    /// 启动 Web PTY 终端服务
+    /// 启动 Web 终端服务（默认纯 PTY；--client 启动完整 Web 客户端）
     Web {
         /// 监听地址（默认 0.0.0.0，监听所有网卡）
         #[arg(long, default_value = "0.0.0.0", env = "HOST")]
@@ -125,6 +125,9 @@ enum Commands {
         /// 监听端口（默认 0 = 随机分配）
         #[arg(long, default_value_t = 0, env = "PORT")]
         port: u16,
+        /// 启动完整 Web 客户端（ACP over WebSocket + PTY + SPA）
+        #[arg(long)]
+        client: bool,
     },
 }
 
@@ -397,7 +400,7 @@ fn main() -> Result<()> {
         }) => {
             // 限制 worker 数（默认=CPU 核数，18 核=72MB 栈空间浪费），4 MB stack
             let rt = build_runtime()?;
-            rt.block_on(acp_stdio::run_acp_stdio(cwd))
+            rt.block_on(run_acp_stdio(cwd))
         }
         Some(Commands::Update) => {
             // 限制 worker 数（默认=CPU 核数，18 核=72MB 栈空间浪费），4 MB stack
@@ -475,20 +478,33 @@ fn main() -> Result<()> {
                 }
             })
         }
-        Some(Commands::Web { host, port }) => {
-            let mut config = peri_web_pty::config::Config::from_env();
-            config.host = host;
-            config.port = port;
-            // peri web 模式下默认启动 peri 对话
-            if config.initial_cmd.is_none() {
-                config.initial_cmd = Some("peri".to_string());
-            }
-            let rt = build_runtime()?;
-            rt.block_on(async { peri_web_pty::start_server(config).await })
+        Some(Commands::Web { host, port, client }) => {
+            if client {
+                // 完整 Web 客户端：ACP over WebSocket + PTY + SPA
+                let rt = build_runtime()?;
+                let cwd = std::env::current_dir()?;
+                rt.block_on(async {
+                    peri_tui::web::run_web_server(cwd.to_string_lossy().to_string(), host, port).await
+                })
                 .map_err(|e| {
-                    eprintln!("Web PTY server error: {e:#}");
+                    eprintln!("Web client server error: {e:#}");
                     std::process::exit(1);
                 })
+            } else {
+                let mut config = peri_web_pty::config::Config::from_env();
+                config.host = host;
+                config.port = port;
+                // peri web 模式下默认启动 peri 对话
+                if config.initial_cmd.is_none() {
+                    config.initial_cmd = Some("peri".to_string());
+                }
+                let rt = build_runtime()?;
+                rt.block_on(async { peri_web_pty::start_server(config).await })
+                    .map_err(|e| {
+                        eprintln!("Web PTY server error: {e:#}");
+                        std::process::exit(1);
+                    })
+            }
         }
     }
 }

@@ -9,8 +9,11 @@ pub mod commands;
 pub mod config_update;
 pub mod execute_command;
 pub mod init;
+pub mod list_files;
 pub mod list_sessions;
+pub mod list_workspaces;
 pub mod prompt;
+pub mod read_file;
 pub mod rewind;
 pub mod rewind_candidates;
 pub mod session_fork;
@@ -19,8 +22,11 @@ pub mod session_replay;
 
 pub use commands::build_available_commands;
 pub use init::build_initialize_response;
+pub use list_files::list_files;
 pub use list_sessions::list_sessions_as_info;
+pub use list_workspaces::list_workspaces;
 pub use prompt::{extract_prompt_params, handle_prompt};
+pub use read_file::read_file;
 pub use rewind::{rewind_execute, rewind_preview};
 pub use rewind_candidates::rewind_candidates;
 pub use session_fork::fork_session;
@@ -29,3 +35,5 @@ pub use session_replay::{replay_session_history, ReplayError, ReplaySender};
 
 #[cfg(test)]
 mod commands_test;
+#[cfg(test)]
+mod list_sessions_test;

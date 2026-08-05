@@ -13,6 +13,7 @@
 
 pub mod acp_client;
 pub mod acp_server;
+pub mod acp_stdio;
 pub mod alloc_config;
 pub mod app;
 pub mod components;
@@ -24,6 +25,7 @@ pub mod sync;
 pub mod thread;
 pub mod truncate;
 pub mod update;
+pub mod web;
 
 #[cfg(test)]
 mod alloc_config_test;

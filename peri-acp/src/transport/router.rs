@@ -21,16 +21,19 @@ pub(crate) type PendingMap = Arc<Mutex<HashMap<i64, oneshot::Sender<Result<Value
 /// Maintains a map of pending request IDs → oneshot senders. The pump loop in each
 /// transport calls [`dispatch`] to check incoming Responses against this map;
 /// matched responses are routed to the correct caller via the oneshot channel.
+///
+/// 对外可见：`peri-tui` 的 `WsAcpTransport` 复用同一套注册/派发逻辑（见
+/// `peri-tui/src/web/mod.rs`），避免在 WebSocket 传输上重复实现。
 #[derive(Clone)]
-pub(crate) struct RequestRouter {
+pub struct RequestRouter {
     pending: PendingMap,
     next_id: Arc<AtomicI64>,
 }
 
 impl RequestRouter {
     /// Creates a new router with its own pending map and ID counter.
-    /// Use this for standalone transports like `StdioTransport`.
-    pub(crate) fn new() -> Self {
+    /// Use this for standalone transports like `StdioTransport` / `WsAcpTransport`.
+    pub fn new() -> Self {
         Self {
             pending: Arc::new(Mutex::new(HashMap::new())),
             next_id: Arc::new(AtomicI64::new(1)),
@@ -46,11 +49,16 @@ impl RequestRouter {
     /// Allocates a new request ID, inserts a oneshot sender into the pending map,
     /// and returns the (id_num, receiver) pair. The caller sends the request message
     /// and then `.await`s the receiver for the response.
-    pub(crate) async fn register(&self) -> (i64, oneshot::Receiver<Result<Value, AcpError>>) {
+    pub async fn register(&self) -> (i64, oneshot::Receiver<Result<Value, AcpError>>) {
         let id_num = self.next_id.fetch_add(1, Ordering::Relaxed);
         let (tx, rx) = oneshot::channel();
         self.pending.lock().await.insert(id_num, tx);
         (id_num, rx)
+    }
+
+    /// Removes a pending request without resolving it (e.g. the send itself failed).
+    pub async fn cancel(&self, id: i64) {
+        self.pending.lock().await.remove(&id);
     }
 
     /// Dispatches an incoming message. If it's a Response whose id matches a pending
@@ -61,7 +69,7 @@ impl RequestRouter {
     /// # String IDs
     /// `RequestId::String` variants are never matched — all pending keys are `i64`.
     /// They fall through to the unmatched-forward path.
-    pub(crate) async fn dispatch(&self, msg: &IncomingMessage) -> bool {
+    pub async fn dispatch(&self, msg: &IncomingMessage) -> bool {
         match msg {
             IncomingMessage::Response { id, result } => {
                 if let RequestId::Number(n) = id {
@@ -74,6 +82,12 @@ impl RequestRouter {
             }
             _ => false, // Requests and Notifications are never consumed by the router
         }
+    }
+}
+
+impl Default for RequestRouter {
+    fn default() -> Self {
+        Self::new()
     }
 }
 

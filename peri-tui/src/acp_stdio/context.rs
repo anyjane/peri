@@ -22,8 +22,8 @@ use peri_middlewares::hooks::RegisteredHook;
 use peri_middlewares::mcp::McpClientPool;
 use peri_middlewares::prelude::SharedPermissionMode;
 use peri_middlewares::tool_search::ToolSearchIndex;
-use peri_tui::app::agent::LlmProvider;
-use peri_tui::config::PeriConfig;
+use crate::app::agent::LlmProvider;
+use crate::config::PeriConfig;
 
 /// 每个 stdio session 的运行时状态
 pub(super) struct SessionInfo {
@@ -44,7 +44,8 @@ pub(super) struct SessionInfo {
 /// Stdio 传输环境的共享上下文
 pub(super) struct StdioContext {
     pub(super) provider: Arc<RwLock<LlmProvider>>,
-    pub(super) peri_config: RwLock<PeriConfig>,
+    /// `Arc` 包裹以便 `build_web_acp_config` 直接复用为 `AcpServerConfig.peri_config`。
+    pub(super) peri_config: Arc<RwLock<PeriConfig>>,
     pub(super) permission_mode: Arc<SharedPermissionMode>,
     pub(super) cron_scheduler: Arc<Mutex<CronScheduler>>,
     pub(super) mcp_pool: Option<Arc<McpClientPool>>,

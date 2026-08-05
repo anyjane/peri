@@ -1,0 +1,913 @@
+<!doctype html>
+<html lang="zh-CN">
+    <head>
+        <meta charset="UTF-8" />
+        <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+        <title>Peri Web Client</title>
+        <style>
+            * { margin: 0; padding: 0; box-sizing: border-box; }
+            :root {
+                --bg: #16161e; --panel: #1e1e28; --panel2: #262633; --border: #33334a;
+                --fg: #e0e0e6; --dim: #8a8a99; --accent: #74c0fc; --ok: #51cf66; --err: #ff6b6b;
+                --warn: #ffd43b; --mono: ui-monospace, SFMono-Regular, Menlo, monospace;
+            }
+            html, body { height: 100%; }
+            body {
+                font-family: system-ui, sans-serif; font-size: 14px; color: var(--fg);
+                background: var(--bg); overflow: hidden; display: flex; flex-direction: column;
+            }
+            #app { display: grid; grid-template-columns: 300px 1fr 380px; flex: 1; min-height: 0; }
+            .panel { background: var(--panel); border-right: 1px solid var(--border); display: flex;
+                     flex-direction: column; min-width: 0; min-height: 0; }
+            .panel:last-child { border-right: none; }
+            .panel-head { padding: 8px 10px; font-size: 12px; font-weight: 600; color: var(--dim);
+                          border-bottom: 1px solid var(--border); display: flex; gap: 6px; align-items: center; }
+            .panel-head .spacer { flex: 1; }
+            .btn { background: var(--panel2); color: var(--fg); border: 1px solid var(--border);
+                   border-radius: 4px; padding: 2px 8px; cursor: pointer; font-size: 12px; }
+            .btn:hover { background: #33334a; }
+            .btn.primary { background: #2f4a66; border-color: #4a6a8a; }
+            .btn.danger:hover { background: #5c2a2a; border-color: #8a4a4a; }
+            input[type="text"], select, textarea {
+                background: var(--panel2); color: var(--fg); border: 1px solid var(--border);
+                border-radius: 4px; padding: 4px 8px; font-size: 13px; outline: none;
+            }
+            input:focus, select:focus, textarea:focus { border-color: var(--accent); }
+
+            /* ── 会话侧栏 ── */
+            #workspace-bar { padding: 8px; border-bottom: 1px solid var(--border); display: flex; gap: 6px; }
+            #workspace-select { flex: 1; min-width: 0; }
+            #session-search { margin: 8px; }
+            #session-list { flex: 1; overflow-y: auto; }
+            .wgroup { padding: 6px 10px 2px; font-size: 11px; color: var(--dim); font-weight: 600;
+                      text-transform: uppercase; letter-spacing: 0.5px; }
+            .sess { padding: 6px 10px; cursor: pointer; border-left: 2px solid transparent; }
+            .sess:hover { background: var(--panel2); }
+            .sess.active { background: #232d3f; border-left-color: var(--accent); }
+            .sess .t { font-size: 13px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+            .sess .m { font-size: 11px; color: var(--dim); }
+            .sess .ops { display: none; gap: 4px; margin-top: 2px; }
+            .sess:hover .ops { display: flex; }
+            .sess .ops button { font-size: 11px; padding: 0 5px; }
+
+            /* ── 主区 ── */
+            #main { display: flex; flex-direction: column; min-width: 0; }
+            #main-head { padding: 8px 12px; border-bottom: 1px solid var(--border); display: flex;
+                         align-items: center; gap: 8px; }
+            #main-title { font-weight: 600; flex: 1; overflow: hidden; text-overflow: ellipsis;
+                          white-space: nowrap; }
+            #messages { flex: 1; overflow-y: auto; padding: 12px 16px; }
+            .msg { margin-bottom: 12px; max-width: 100%; }
+            .msg.user { display: flex; justify-content: flex-end; }
+            .msg.user .bubble { background: #2a3550; border-radius: 8px; padding: 8px 12px; max-width: 80%;
+                                white-space: pre-wrap; word-break: break-word; }
+            .msg.assistant .bubble { border-left: 2px solid var(--accent); padding-left: 10px; }
+            .msg.system { text-align: center; color: var(--dim); font-size: 12px; margin: 8px 0; }
+            .msg .thinking { background: var(--panel2); border-radius: 4px; padding: 4px 8px; margin-bottom: 6px;
+                             font-size: 12px; color: var(--dim); }
+            .msg .thinking summary { cursor: pointer; color: var(--dim); }
+            .msg .thinking pre { white-space: pre-wrap; margin-top: 4px; }
+            .toolcard { background: var(--panel2); border: 1px solid var(--border); border-radius: 6px;
+                        margin-bottom: 6px; font-size: 13px; }
+            .toolcard summary { padding: 6px 10px; cursor: pointer; display: flex; gap: 8px; align-items: center; }
+            .toolcard .dot { width: 8px; height: 8px; border-radius: 50%; background: var(--dim); flex-shrink: 0; }
+            .toolcard .dot.in_progress { background: var(--warn); animation: pulse 1s infinite; }
+            .toolcard .dot.completed { background: var(--ok); }
+            .toolcard .dot.failed { background: var(--err); }
+            .toolcard .tname { font-weight: 600; }
+            .toolcard .tstatus { color: var(--dim); font-size: 11px; }
+            .toolcard .body { padding: 4px 10px 8px; border-top: 1px solid var(--border); }
+            .toolcard pre { font-family: var(--mono); font-size: 12px; white-space: pre-wrap; word-break: break-all;
+                            max-height: 160px; overflow-y: auto; margin-top: 4px; }
+            .toolcard .lbl { color: var(--dim); font-size: 11px; margin-top: 6px; }
+            @keyframes pulse { 50% { opacity: 0.4; } }
+            .md { line-height: 1.6; word-break: break-word; }
+            .md h1, .md h2, .md h3 { margin: 8px 0 4px; }
+            .md p { margin: 4px 0; }
+            .md pre { background: #0d0d1a; border-radius: 6px; padding: 8px 10px; overflow-x: auto;
+                      font-family: var(--mono); font-size: 12px; margin: 6px 0; white-space: pre-wrap; }
+            .md code { font-family: var(--mono); font-size: 12px; background: var(--panel2);
+                       padding: 1px 4px; border-radius: 3px; }
+            .md pre code { background: none; padding: 0; }
+            .md ul, .md ol { padding-left: 20px; margin: 4px 0; }
+
+            /* ── 输入区 ── */
+            #input-bar { border-top: 1px solid var(--border); padding: 8px 12px; }
+            #input-row { display: flex; gap: 8px; align-items: flex-end; }
+            #prompt-input { flex: 1; resize: none; min-height: 40px; max-height: 200px; font-family: var(--mono); }
+            #input-meta { display: flex; gap: 12px; margin-top: 6px; font-size: 11px; color: var(--dim);
+                          align-items: center; }
+            #model-select { max-width: 220px; }
+
+            /* ── 右栏 ── */
+            #right-tabs { display: flex; border-bottom: 1px solid var(--border); }
+            #right-tabs .tab { padding: 6px 12px; cursor: pointer; font-size: 12px; color: var(--dim); }
+            #right-tabs .tab.active { color: var(--fg); border-bottom: 2px solid var(--accent); }
+            #right-body { flex: 1; overflow: hidden; display: flex; flex-direction: column; }
+            #files-pane { flex: 1; display: flex; flex-direction: column; min-height: 0; }
+            #file-search { margin: 8px; }
+            #file-tree { flex: 1; overflow-y: auto; padding: 0 4px 8px; font-family: var(--mono); font-size: 12px; }
+            .fnode { padding: 2px 6px; cursor: pointer; white-space: nowrap; display: flex; gap: 6px; }
+            .fnode:hover { background: var(--panel2); }
+            .fnode .ic { color: var(--dim); }
+            .fnode.dir .nm { color: var(--accent); }
+            #editor-pane { flex: 1; display: none; flex-direction: column; min-height: 0; }
+            #editor-head { padding: 6px 10px; border-bottom: 1px solid var(--border); display: flex;
+                           gap: 6px; align-items: center; font-size: 12px; }
+            #editor-file { flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+                           font-family: var(--mono); }
+            #editor-content { flex: 1; overflow: auto; font-family: var(--mono); font-size: 12px; }
+            #editor-content .ln { display: flex; }
+            #editor-content .ln .no { color: var(--dim); min-width: 42px; text-align: right; padding-right: 10px;
+                                     user-select: none; }
+            #editor-content .ln .tx { white-space: pre; }
+            #context-pane { flex: 1; display: none; overflow-y: auto; padding: 10px; }
+            #context-pane .kv { display: flex; justify-content: space-between; padding: 3px 0;
+                                border-bottom: 1px solid var(--border); font-size: 13px; }
+            #context-pane .kv .k { color: var(--dim); }
+
+            /* ── 状态栏 ── */
+            #statusbar { display: flex; gap: 16px; padding: 4px 12px; background: var(--panel);
+                         border-top: 1px solid var(--border); font-size: 11px; color: var(--dim); }
+            #statusbar .ok { color: var(--ok); }
+            #statusbar .bad { color: var(--err); }
+            #toast { position: fixed; bottom: 40px; right: 16px; background: var(--panel2);
+                     border: 1px solid var(--border); border-radius: 6px; padding: 8px 14px; font-size: 13px;
+                     opacity: 0; transition: opacity 0.2s; pointer-events: none; z-index: 99; }
+            #toast.show { opacity: 1; }
+            #confirm-box { position: fixed; inset: 0; background: rgba(0,0,0,0.5); display: none;
+                           align-items: center; justify-content: center; z-index: 100; }
+            #confirm-box .box { background: var(--panel); border: 1px solid var(--border); border-radius: 8px;
+                                padding: 16px; min-width: 320px; }
+            #confirm-box .box .acts { display: flex; justify-content: flex-end; gap: 8px; margin-top: 12px; }
+        </style>
+    </head>
+    <body>
+        <div id="app">
+            <!-- 会话侧栏 -->
+            <div class="panel" id="sidebar">
+                <div class="panel-head">会话
+                    <span class="spacer"></span>
+                    <button class="btn primary" id="btn-new-session">+ 新建</button>
+                </div>
+                <div id="workspace-bar">
+                    <select id="workspace-select" title="工作区"></select>
+                </div>
+                <input type="text" id="session-search" placeholder="搜索会话…" />
+                <div id="session-list"></div>
+            </div>
+
+            <!-- 主区 -->
+            <div id="main">
+                <div id="main-head">
+                    <span id="main-title">未选择会话</span>
+                    <button class="btn" id="btn-rename">重命名</button>
+                    <button class="btn" id="btn-export">导出</button>
+                    <button class="btn danger" id="btn-delete">删除</button>
+                </div>
+                <div id="messages"></div>
+                <div id="input-bar">
+                    <div id="input-row">
+                        <textarea id="prompt-input" placeholder="输入消息…（Shift+Enter 换行，Enter 发送）"></textarea>
+                        <button class="btn primary" id="btn-send">发送</button>
+                    </div>
+                    <div id="input-meta">
+                        <select id="model-select" title="模型"></select>
+                        <span id="ctx-indicator" title="上下文占用">ctx —</span>
+                        <span id="cache-indicator" title="缓存命中率">cache —</span>
+                        <span id="conn-status"></span>
+                    </div>
+                </div>
+            </div>
+
+            <!-- 右栏 -->
+            <div class="panel" id="right">
+                <div id="right-tabs">
+                    <div class="tab active" data-pane="files">文件</div>
+                    <div class="tab" data-pane="context">上下文</div>
+                </div>
+                <div id="right-body">
+                    <div id="files-pane">
+                        <input type="text" id="file-search" placeholder="文件名搜索…" />
+                        <div id="file-tree"></div>
+                    </div>
+                    <div id="editor-pane">
+                        <div id="editor-head">
+                            <span id="editor-file"></span>
+                            <button class="btn" id="btn-copy-ref">复制引用</button>
+                            <button class="btn" id="btn-close-editor">关闭</button>
+                        </div>
+                        <div id="editor-content"></div>
+                    </div>
+                    <div id="context-pane"></div>
+                </div>
+            </div>
+        </div>
+
+        <div id="statusbar">
+            <span id="sb-conn">连接中…</span>
+            <span id="sb-model">model —</span>
+            <span id="sb-window">ctx window —</span>
+            <span id="sb-tokens">tokens —</span>
+        </div>
+        <div id="toast"></div>
+        <div id="confirm-box"><div class="box">
+            <div id="confirm-text"></div>
+            <div class="acts"><button class="btn" id="confirm-no">取消</button>
+            <button class="btn danger" id="confirm-yes">确认</button></div>
+        </div></div>
+
+        <script>
+        "use strict";
+        // ═══════════════ ACP WebSocket 客户端 ═══════════════
+        const Acp = {
+            ws: null, nextId: 1, pending: new Map(), notifHandlers: {}, reqHandlers: {},
+            connect() {
+                const proto = location.protocol === "https:" ? "wss://" : "ws://";
+                this.ws = new WebSocket(proto + location.host + "/ws/acp");
+                this.ws.onopen = () => { setConn("已连接", true); this.onOpen && this.onOpen(); };
+                this.ws.onclose = () => { setConn("已断开", false); setTimeout(() => this.connect(), 3000); };
+                this.ws.onerror = () => { setConn("连接错误", false); };
+                this.ws.onmessage = (ev) => {
+                    let msg; try { msg = JSON.parse(ev.data); } catch { return; }
+                    if (msg.id !== undefined && this.pending.has(msg.id)) {
+                        // 本端发起的请求 → 服务端应答
+                        const p = this.pending.get(msg.id); this.pending.delete(msg.id);
+                        msg.error ? p.reject(msg.error) : p.resolve(msg.result);
+                    } else if (msg.method) {
+                        const req = this.reqHandlers[msg.method];
+                        if (req) {
+                            // 服务端发起的请求 → 执行 handler 并回发 `{id,result}` / `{id,error}`
+                            Promise.resolve(req(msg.params || {})).then(
+                                (result) => this.sendJson({ id: msg.id, result }),
+                                (error) => this.sendJson({
+                                    id: msg.id,
+                                    error: error && typeof error === "object"
+                                        ? error : { code: -32000, message: String(error) },
+                                })
+                            );
+                        } else {
+                            (this.notifHandlers[msg.method] || []).forEach((fn) => fn(msg.params));
+                        }
+                    }
+                };
+            },
+            sendJson(obj) {
+                if (this.ws && this.ws.readyState === 1) this.ws.send(JSON.stringify(obj));
+                else console.warn("ACP 未连接，丢弃帧:", obj);
+            },
+            rpc(method, params, label) {
+                return new Promise((resolve, reject) => {
+                    const id = this.nextId++;
+                    this.pending.set(id, { resolve, reject, label: label || method });
+                    const body = JSON.stringify({ id, method, params: params || {} });
+                    if (this.ws && this.ws.readyState === 1) this.ws.send(body);
+                    else reject({ code: -32000, message: "not connected" });
+                });
+            },
+            on(method, fn) {
+                if (!this.notifHandlers[method]) this.notifHandlers[method] = [];
+                this.notifHandlers[method].push(fn);
+            },
+            off(method, fn) {
+                this.notifHandlers[method] = (this.notifHandlers[method] || []).filter((f) => f !== fn);
+            },
+            onRequest(method, fn) { this.reqHandlers[method] = fn; },
+        };
+
+        // ═══════════════ 工具函数 ═══════════════
+        const $ = (id) => document.getElementById(id);
+        const esc = (s) => String(s ?? "").replace(/[&<>"']/g, (c) =>
+            ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
+        let toastTimer;
+        function toast(msg, ms = 2200) {
+            const t = $("toast"); t.textContent = msg; t.classList.add("show");
+            clearTimeout(toastTimer); toastTimer = setTimeout(() => t.classList.remove("show"), ms);
+        }
+        function setConn(text, ok) {
+            $("sb-conn").textContent = text;
+            $("sb-conn").className = ok ? "ok" : "bad";
+            $("conn-status").textContent = ok ? "●" : "○";
+        }
+        function confirmBox(text) {
+            return new Promise((res) => {
+                $("confirm-text").textContent = text;
+                $("confirm-box").style.display = "flex";
+                const done = (v) => { $("confirm-box").style.display = "none"; res(v); };
+                $("confirm-yes").onclick = () => done(true);
+                $("confirm-no").onclick = () => done(false);
+            });
+        }
+        // 轻量 markdown 渲染（代码块/行内代码/粗斜体/标题/列表）
+        function md(text) {
+            let s = esc(text);
+            s = s.replace(/```(\w*)\n([\s\S]*?)```/g, (_, lang, code) => `<pre><code>${code}</code></pre>`);
+            s = s.replace(/`([^`]+)`/g, "<code>$1</code>");
+            s = s.replace(/\*\*([^*]+)\*\*/g, "<strong>$1</strong>");
+            s = s.replace(/^### (.*)$/gm, "<h3>$1</h3>").replace(/^## (.*)$/gm, "<h2>$1</h2>")
+                 .replace(/^# (.*)$/gm, "<h1>$1</h1>");
+            s = s.replace(/^- (.*)$/gm, "<li>$1</li>");
+            s = s.replace(/^\d+\. (.*)$/gm, "<li>$1</li>");
+            s = s.replace(/(<li>[\s\S]*?<\/li>)(?:\n|$)/g, (m) => `<ul>${m}</ul>`);
+            return s.split(/\n{2,}/).map((p) => {
+                if (/^<(h\d|ul|pre)/.test(p.trim())) return p;
+                return `<p>${p.replace(/\n/g, "<br/>")}</p>`;
+            }).join("");
+        }
+        function fmtTime(iso) { try { return new Date(iso).toLocaleString(); } catch { return iso || ""; } }
+        function fmtNum(n) { return n === undefined || n === null ? "—" : Number(n).toLocaleString(); }
+
+        // ═══════════════ 状态 ═══════════════
+        const State = {
+            sessions: [],          // session/list 全量
+            workspaces: [],        // list_workspaces
+            currentId: null,
+            currentCwd: ".",
+            configOptions: null,   // {model, context_window, thinking_effort}
+            messages: [],          // 当前线程消息（{kind, ...}）
+            msgEls: new Map(),     // messageId -> DOM
+            toolCards: new Map(),  // tool_call_id -> DOM
+            tokens: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
+            replaying: false,
+        };
+
+        // ═══════════════ 会话侧栏 ═══════════════
+        async function refreshSessions() {
+            const [list, workspaces] = await Promise.all([
+                Acp.rpc("session/list", {}, "session/list").catch(() => ({ sessions: [] })),
+                Acp.rpc("session/list_workspaces", {}, "list_workspaces").catch(() => ({ workspaces: [] })),
+            ]);
+            State.sessions = (list.sessions || []).sort((a, b) =>
+                (b.updated_at || "").localeCompare(a.updated_at || ""));
+            State.workspaces = workspaces.workspaces || [];
+            renderWorkspaceSelect();
+            renderSessionList();
+        }
+
+        function renderWorkspaceSelect() {
+            const sel = $("workspace-select");
+            const cur = State.workspaces.find((w) => w.cwd === State.currentCwd);
+            const opts = State.workspaces.map((w) =>
+                `<option value="${esc(w.cwd)}" ${w.cwd === State.currentCwd ? "selected" : ""}>` +
+                `${esc(w.cwd)} (${w.session_count})</option>`).join("");
+            sel.innerHTML = `<option value="." ${!cur ? "selected" : ""}>当前目录</option>` + opts;
+        }
+
+        function renderSessionList() {
+            const q = ($("session-search").value || "").toLowerCase();
+            const box = $("session-list");
+            const filtered = State.sessions.filter((s) =>
+                !q || ((s.title || s.session_id) || "").toLowerCase().includes(q) ||
+                (s.cwd || "").toLowerCase().includes(q));
+            const groups = new Map();
+            for (const s of filtered) {
+                const cwd = s.cwd || ".";
+                if (!groups.has(cwd)) groups.set(cwd, []);
+                groups.get(cwd).push(s);
+            }
+            let html = "";
+            for (const [cwd, list] of groups) {
+                html += `<div class="wgroup">${esc(cwd)}</div>`;
+                for (const s of list) {
+                    const title = s.title || s.session_id;
+                    const meta = (s._meta && s._meta.peri) || {};
+                    const active = s.session_id === State.currentId ? " active" : "";
+                    html += `<div class="sess${active}" data-sid="${esc(s.session_id)}" data-cwd="${esc(s.cwd || ".")}">
+                        <div class="t">${esc(title)}</div>
+                        <div class="m">${fmtNum(meta.messageCount)} 条 · ${fmtTime(s.updated_at)}</div>
+                        <div class="ops">
+                            <button class="btn" data-act="rename">改名</button>
+                            <button class="btn" data-act="export">导出</button>
+                            <button class="btn danger" data-act="delete">删</button>
+                        </div></div>`;
+                }
+            }
+            box.innerHTML = html || '<div class="sess" style="color:var(--dim)">无会话</div>';
+            // 事件委托
+            box.onclick = (ev) => {
+                const actBtn = ev.target.closest("button[data-act]");
+                const sessEl = ev.target.closest(".sess");
+                if (!sessEl) return;
+                const sid = sessEl.dataset.sid;
+                if (actBtn) {
+                    ev.stopPropagation();
+                    const act = actBtn.dataset.act;
+                    if (act === "rename") renameSession(sid);
+                    else if (act === "export") exportSession(sid);
+                    else if (act === "delete") deleteSession(sid);
+                    return;
+                }
+                loadSession(sid, sessEl.dataset.cwd);
+            };
+        }
+
+        async function newSession() {
+            const cwd = $("workspace-select").value || ".";
+            try {
+                const res = await Acp.rpc("session/new", { cwd, permission_mode: "default" }, "session/new");
+                State.currentId = res.sessionId;
+                State.currentCwd = cwd;
+                onConfigOptions(res.configOptions);
+                clearMessages();
+                $("main-title").textContent = "新会话 " + String(res.sessionId).slice(0, 8);
+                toast("会话已创建");
+                await refreshSessions();
+                highlightCurrent();
+            } catch (e) { toast("新建失败: " + (e && e.message)); }
+        }
+
+        async function loadSession(sid, cwd) {
+            State.currentId = sid;
+            State.currentCwd = cwd || ".";
+            State.tokens = { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 };
+            updateTokenBar();
+            clearMessages();
+            try {
+                const res = await Acp.rpc("session/load", { sessionId: sid }, "session/load");
+                // 标题经 session/update 通知刷新；此处兜底
+                onConfigOptions(res.configOptions);
+                // 历史经 replay 通知回放，由消息处理器累积渲染
+                toast("已加载会话");
+            } catch (e) { toast("加载失败: " + (e && e.message)); }
+            renderSessionList();
+        }
+
+        async function renameSession(sid) {
+            const title = prompt("新标题：", "");
+            if (!title) return;
+            try { await Acp.rpc("session/rename", { sessionId: sid, title }, "session/rename"); toast("已重命名"); }
+            catch (e) { toast("重命名失败: " + (e && e.message)); }
+            await refreshSessions();
+        }
+
+        async function deleteSession(sid) {
+            const ok = await confirmBox("确定删除该会话？（持久化数据将删除，不可恢复）");
+            if (!ok) return;
+            try {
+                await Acp.rpc("session/delete", { sessionId: sid }, "session/delete");
+                if (State.currentId === sid) { State.currentId = null; clearMessages(); $("main-title").textContent = "未选择会话"; }
+                toast("会话已删除");
+                await refreshSessions();
+            } catch (e) { toast("删除失败: " + (e && e.message)); }
+        }
+
+        async function exportSession(sid) {
+            // 历史经 replay 通知回放（响应返回前已发完），捕获缓冲后聚合导出
+            const buf = [];
+            const capture = (params) => buf.push(params.update || {});
+            Acp.on("session/update", capture);
+            let res = {};
+            try {
+                res = await Acp.rpc("session/load", { sessionId: sid }, "session/load(messages)");
+            } finally {
+                Acp.off("session/update", capture);
+            }
+            const messages = aggregateReplay(buf);
+            const json = {
+                sessionId: sid, title: res.title || "", cwd: res.cwd || "",
+                exportedAt: new Date().toISOString(), messages,
+            };
+            const safe = (sid).replace(/[^\w\u4e00-\u9fa5-]+/g, "_").slice(0, 40);
+            downloadBlob(JSON.stringify(json, null, 2), `${safe}.json`, "application/json");
+            downloadBlob(messagesToMarkdown(messages), `${safe}.md`, "text/markdown");
+            toast(`已导出 ${messages.length} 条消息 (JSON + Markdown)`);
+        }
+
+        // 把 session/update chunk 缓冲聚合为消息数组（user/assistant/tool）
+        function aggregateReplay(buf) {
+            const messages = [];
+            const byMid = new Map();
+            for (const u of buf) {
+                const kind = u.sessionUpdate;
+                const text = (u.content && u.content.text) || "";
+                if (kind === "user_message_chunk" || kind === "agent_message_chunk") {
+                    const role = kind === "user_message_chunk" ? "user" : "assistant";
+                    let m = byMid.get(u.message_id);
+                    if (!m) { m = { role, content: "", mid: u.message_id }; byMid.set(u.message_id, m); messages.push(m); }
+                    m.content += text;
+                } else if (kind === "agent_thought_chunk") {
+                    let m = byMid.get(u.message_id);
+                    if (!m) { m = { role: "assistant", content: "", thinking: "", mid: u.message_id }; byMid.set(u.message_id, m); messages.push(m); }
+                    m.thinking = (m.thinking || "") + text;
+                } else if (kind === "tool_call") {
+                    const m = { role: "assistant", tool: { name: u.title || "", input: u.raw_input, output: null, status: u.status } };
+                    m.toolId = u.tool_call_id;
+                    messages.push(m);
+                    byMid.set("tool:" + u.tool_call_id, m);
+                } else if (kind === "tool_call_update") {
+                    const m = byMid.get("tool:" + u.tool_call_id);
+                    if (m) {
+                        if (u.fields && u.fields.status) m.tool.status = u.fields.status;
+                        if (u.fields && u.fields.raw_output !== undefined && u.fields.raw_output !== null) m.tool.output = u.fields.raw_output;
+                        if (u.raw_output !== undefined && u.raw_output !== null) m.tool.output = u.raw_output;
+                    }
+                }
+            }
+            return messages;
+        }
+
+        function messagesToMarkdown(msgs) {
+            return msgs.map((m) => {
+                if (m.tool) {
+                    const out = typeof m.tool.output === "string" ? m.tool.output : JSON.stringify(m.tool.output, null, 2);
+                    return `**Tool: ${m.tool.name}** (${m.tool.status || ""})\n\n\`\`\`json\n${out || ""}\n\`\`\`\n`;
+                }
+                const head = m.role === "user" ? "### User" : "### Assistant";
+                const body = m.thinking ? `> thinking\n>\n${m.thinking.split("\n").map((l) => "> " + l).join("\n")}\n\n` : "";
+                return `${head}\n\n${body}${m.content || ""}\n`;
+            }).join("\n---\n\n");
+        }
+
+        function downloadBlob(text, filename, type) {
+            const blob = new Blob([text], { type: type || "text/plain" });
+            const a = document.createElement("a");
+            a.href = URL.createObjectURL(blob); a.download = filename; a.click();
+            setTimeout(() => URL.revokeObjectURL(a.href), 5000);
+        }
+
+        function highlightCurrent() {
+            document.querySelectorAll(".sess").forEach((el) =>
+                el.classList.toggle("active", el.dataset.sid === State.currentId));
+        }
+
+        // ═══════════════ 消息流（replay + streaming） ═══════════════
+        const messagesEl = $("messages");
+
+        function clearMessages() {
+            State.messages = []; State.msgEls.clear(); State.toolCards.clear();
+            messagesEl.innerHTML = "";
+        }
+
+        function systemNote(text) {
+            const el = document.createElement("div");
+            el.className = "msg system";
+            el.textContent = text;
+            messagesEl.appendChild(el);
+        }
+
+        // 文本 chunk：user / assistant
+        function onTextChunk(role, u) {
+            const mid = u.message_id;
+            const text = (u.content && u.content.text) || "";
+            let msg = State.messages.find((m) => m.kind === role && m.mid === mid);
+            if (!msg) {
+                msg = { kind: role, mid: mid || null, text: "", thought: "", el: null };
+                State.messages.push(msg);
+                msg.el = document.createElement("div");
+                msg.el.className = "msg " + (role === "user" ? "user" : "assistant");
+                messagesEl.appendChild(msg.el);
+            }
+            msg.text += text;
+            renderMessage(msg);
+            scrollBottom();
+        }
+
+        // 统一渲染一条消息（保留思考折叠块）
+        function renderMessage(msg) {
+            if (msg.kind === "user") {
+                msg.el.innerHTML = `<div class="bubble">${esc(msg.text)}</div>`;
+            } else {
+                let html = "";
+                if (msg.thought) {
+                    html += `<details class="thinking"><summary>思考 (${msg.thought.length} 字)</summary>` +
+                            `<pre>${esc(msg.thought)}</pre></details>`;
+                }
+                html += `<div class="bubble md">${md(msg.text)}</div>`;
+                msg.el.innerHTML = html;
+            }
+        }
+
+        // 思考 chunk：折叠块附加到当前 assistant 消息
+        function onThoughtChunk(u) {
+            const mid = u.message_id;
+            const text = (u.content && u.content.text) || "";
+            let msg = State.messages.find((m) => m.kind === "assistant" && m.mid === mid);
+            if (!msg) {
+                msg = { kind: "assistant", mid: mid || null, text: "", thought: "", el: null };
+                State.messages.push(msg);
+                msg.el = document.createElement("div");
+                msg.el.className = "msg assistant";
+                messagesEl.appendChild(msg.el);
+            }
+            msg.thought = (msg.thought || "") + text;
+            renderMessage(msg);
+        }
+
+        // 工具调用
+        function onToolCall(u) {
+            const id = u.tool_call_id || u.toolCallId;
+            const card = document.createElement("details");
+            card.className = "toolcard";
+            card.open = false;
+            const status = u.status || "pending";
+            const name = u.title || "";
+            card.innerHTML = `<summary>
+                <span class="dot ${esc(status)}"></span>
+                <span class="tname">${esc(name)}</span>
+                <span class="tstatus">${esc(status)}</span></summary>
+                <div class="body">
+                    ${u.raw_input !== undefined && u.raw_input !== null ? `<div class="lbl">输入</div><pre>${esc(prettyJson(u.raw_input))}</pre>` : ""}
+                    <div class="lbl">输出</div><pre class="tout"></pre>
+                </div>`;
+            messagesEl.appendChild(card);
+            State.toolCards.set(id, card);
+            scrollBottom();
+        }
+
+        function onToolCallUpdate(u) {
+            const id = u.tool_call_id || u.toolCallId;
+            const card = State.toolCards.get(id);
+            if (!card) return;
+            const f = u.fields || {};
+            if (f.status) {
+                card.querySelector(".dot").className = "dot " + esc(f.status);
+                card.querySelector(".tstatus").textContent = f.status;
+            }
+            if (f.title) card.querySelector(".tname").textContent = f.title;
+            const out = f.raw_output !== undefined ? f.raw_output : u.raw_output;
+            if (out !== undefined && out !== null) {
+                card.querySelector(".tout").textContent = prettyJson(out);
+            }
+            if (f.status === "completed" || f.status === "failed") {
+                card.classList.add("done");
+            }
+        }
+
+        function prettyJson(v) {
+            if (typeof v === "string") return v;
+            try { return JSON.stringify(v, null, 2); } catch { return String(v); }
+        }
+
+        function onUsageUpdate(u) {
+            if (u.input_tokens !== undefined) State.tokens.input = u.input_tokens;
+            if (u.output_tokens !== undefined) State.tokens.output = u.output_tokens;
+            if (u.cache_read_tokens !== undefined) State.tokens.cacheRead = u.cache_read_tokens;
+            if (u.cache_creation_tokens !== undefined) State.tokens.cacheWrite = u.cache_creation_tokens;
+            updateTokenBar();
+        }
+
+        function updateTokenBar() {
+            const t = State.tokens;
+            $("sb-tokens").textContent =
+                `in ${fmtNum(t.input)} / out ${fmtNum(t.output)} / cache-r ${fmtNum(t.cacheRead)}`;
+            const windowSize = State.contextWindow || 200000;
+            const used = t.input || 0;
+            const pct = windowSize ? Math.round((used / windowSize) * 100) : 0;
+            $("ctx-indicator").textContent = `ctx ${fmtNum(used)}/${fmtNum(windowSize)} (${pct}%)`;
+            $("ctx-indicator").style.color = pct > 85 ? "var(--err)" : pct > 70 ? "var(--warn)" : "";
+        }
+
+        function scrollBottom() {
+            messagesEl.scrollTop = messagesEl.scrollHeight;
+        }
+
+        // ═══════════════ 文件树 + 编辑器 ═══════════════
+        const treeEl = $("file-tree");
+        const treeCache = new Map(); // dirPath -> entries
+
+        async function loadDir(dirPath, el) {
+            try {
+                const res = await Acp.rpc("session/list_files",
+                    { cwd: State.currentCwd, path: dirPath === "." ? undefined : dirPath, max_depth: 1 },
+                    "list_files");
+                const entries = (res.entries || []).sort((a, b) =>
+                    (b.is_dir - a.is_dir) || a.path.localeCompare(b.path));
+                treeCache.set(dirPath, entries);
+                renderDir(dirPath, entries, el);
+            } catch (e) { if (el) el.textContent = "加载失败: " + (e && e.message); }
+        }
+
+        function renderDir(dirPath, entries, el) {
+            if (!el) return;
+            el.innerHTML = entries.map((e) => {
+                const indent = "";
+                if (e.is_dir) {
+                    return `<div class="fnode dir" data-path="${esc(e.path)}"><span class="ic">▸</span>
+                        <span class="nm">${esc(e.name)}/</span></div>`;
+                }
+                return `<div class="fnode file" data-path="${esc(e.path)}"><span class="ic">·</span>
+                    <span class="nm">${esc(e.name)}</span></div>`;
+            }).join("");
+            el.querySelectorAll(".fnode.dir").forEach((node) => {
+                node.onclick = async () => {
+                    const p = node.dataset.path;
+                    const opened = node.querySelector(".sub");
+                    if (opened) { opened.remove(); node.querySelector(".ic").textContent = "▸"; return; }
+                    node.querySelector(".ic").textContent = "▾";
+                    const sub = document.createElement("div");
+                    sub.className = "sub";
+                    node.appendChild(sub);
+                    loadDir(p, sub);
+                };
+            });
+            el.querySelectorAll(".fnode.file").forEach((node) => {
+                node.onclick = () => openFile(node.dataset.path);
+            });
+        }
+
+        async function refreshFileTree() {
+            treeEl.innerHTML = '<div style="color:var(--dim);padding:6px">加载中…</div>';
+            treeCache.clear();
+            await loadDir(".", treeEl);
+        }
+
+        async function openFile(path) {
+            try {
+                const res = await Acp.rpc("session/read_file",
+                    { cwd: State.currentCwd, path, offset: undefined, limit: undefined }, "read_file");
+                State.editorFile = path;
+                State.editorContent = res;
+                $("editor-file").textContent = path + (res.truncated ? " (已截断)" : "");
+                const lines = (res.content || "").split("\n");
+                let html = "";
+                const startLine = res.line_start || 1;
+                lines.forEach((ln, i) => {
+                    html += `<div class="ln"><span class="no">${startLine + i}</span>
+                        <span class="tx">${esc(ln) || " "}</span></div>`;
+                });
+                $("editor-content").innerHTML = html;
+                showEditor(true);
+            } catch (e) { toast("读取失败: " + (e && e.message)); }
+        }
+
+        function showEditor(show) {
+            $("files-pane").style.display = show ? "none" : "flex";
+            $("editor-pane").style.display = show ? "flex" : "none";
+        }
+
+        function copyReference() {
+            if (!State.editorFile) return;
+            const sel = window.getSelection();
+            const contentEl = $("editor-content");
+            // 用选区行号计算 @path#Ls-Le
+            let start = null, end = null;
+            if (sel && sel.rangeCount && contentEl.contains(sel.anchorNode)) {
+                const lineEls = contentEl.querySelectorAll(".ln");
+                for (let i = 0; i < lineEls.length; i++) {
+                    const rect = lineEls[i].getBoundingClientRect();
+                    if (sel.getRangeAt(0).intersectsNode(lineEls[i])) {
+                        const no = parseInt(lineEls[i].querySelector(".no").textContent, 10);
+                        if (start === null) start = no;
+                        end = no;
+                    }
+                }
+            }
+            const ref = start !== null
+                ? `@${State.editorFile}#L${start}${end > start ? "-" + end : ""}`
+                : `@${State.editorFile}`;
+            navigator.clipboard && navigator.clipboard.writeText(ref);
+            toast(`已复制引用: ${ref}`);
+            // 追加到输入框
+            const input = $("prompt-input");
+            input.value = (input.value ? input.value + " " : "") + ref;
+            input.focus();
+        }
+
+        // ═══════════════ 模型选择器 + 上下文 ═══════════════
+        function onConfigOptions(opts) {
+            if (!opts) return;
+            State.configOptions = opts;
+            const modelOpt = opts.find((o) => o.id === "model");
+            const winOpt = opts.find((o) => o.id === "context_window");
+            if (winOpt) {
+                State.contextWindow = parseInt(winOpt.currentValue || winOpt.value || "200000", 10) || 200000;
+                $("sb-window").textContent = "ctx window " + fmtNum(State.contextWindow);
+            }
+            const sel = $("model-select");
+            if (modelOpt && modelOpt.options) {
+                const current = modelOpt.currentValue || modelOpt.value;
+                const items = modelOpt.options || [];
+                const flat = Array.isArray(items) ? items : (items.ungrouped || []);
+                sel.innerHTML = flat.map((o) =>
+                    `<option value="${esc(o.value)}" ${o.value === current ? "selected" : ""}>${esc(o.name)}</option>`).join("");
+                sel.style.display = flat.length ? "" : "none";
+            } else {
+                sel.style.display = "none";
+            }
+        }
+
+        async function switchModel(alias) {
+            if (!State.currentId || !alias) return;
+            try {
+                await Acp.rpc("session/set_config_option",
+                    { sessionId: State.currentId, configId: "model", value: alias }, "set_config_option");
+                toast("模型已切换: " + alias);
+            } catch (e) { toast("切换失败: " + (e && e.message)); }
+        }
+
+        function renderContextPane() {
+            const t = State.tokens;
+            const windowSize = State.contextWindow || 200000;
+            const used = t.input || 0;
+            const pct = windowSize ? Math.round((used / windowSize) * 100) : 0;
+            $("context-pane").innerHTML =
+                `<div class="kv"><span class="k">上下文占用</span><span>${pct}%</span></div>
+                 <div class="kv"><span class="k">已用 tokens</span><span>${fmtNum(used)}</span></div>
+                 <div class="kv"><span class="k">上下文上限</span><span>${fmtNum(windowSize)}</span></div>
+                 <div class="kv"><span class="k">输出 tokens</span><span>${fmtNum(t.output)}</span></div>
+                 <div class="kv"><span class="k">缓存读</span><span>${fmtNum(t.cacheRead)}</span></div>
+                 <div class="kv"><span class="k">缓存写</span><span>${fmtNum(t.cacheWrite)}</span></div>`;
+        }
+
+        // ═══════════════ 通知接线 ═══════════════
+        function handleSessionUpdate(params) {
+            const u = params.update || {};
+            const kind = u.sessionUpdate;
+            switch (kind) {
+                case "user_message_chunk": onTextChunk("user", u); break;
+                case "agent_message_chunk": onTextChunk("assistant", u); break;
+                case "agent_thought_chunk": onThoughtChunk(u); break;
+                case "tool_call": onToolCall(u); break;
+                case "tool_call_update": onToolCallUpdate(u); break;
+                case "usage_update": onUsageUpdate(u); break;
+                case "config_option_update": onConfigOptions(u.configOptions); break;
+                case "session_info_update": refreshSessions(); break;
+                case "available_commands_update": break;
+                default:
+                    if (u.sessionUpdate) console.debug("unhandled sessionUpdate:", kind);
+            }
+        }
+
+        // ═══════════════ 事件绑定 + 启动 ═══════════════
+        function wireEvents() {
+            $("btn-new-session").onclick = newSession;
+            $("session-search").oninput = renderSessionList;
+            $("workspace-select").onchange = () => {
+                State.currentCwd = $("workspace-select").value || ".";
+                refreshFileTree();
+            };
+            $("file-search").oninput = async () => {
+                const q = $("file-search").value.trim();
+                if (!q) { refreshFileTree(); return; }
+                try {
+                    const res = await Acp.rpc("session/list_files",
+                        { cwd: State.currentCwd, name_filter: q, max_depth: 8 }, "list_files");
+                    treeEl.innerHTML = (res.entries || []).slice(0, 200).map((e) =>
+                        `<div class="fnode file" data-path="${esc(e.path)}"><span class="ic">·</span>
+                         <span class="nm">${esc(e.path)}</span></div>`).join("");
+                    treeEl.querySelectorAll(".fnode.file").forEach((n) =>
+                        n.onclick = () => openFile(n.dataset.path));
+                } catch { /* ignore */ }
+            };
+            $("btn-copy-ref").onclick = copyReference;
+            $("btn-close-editor").onclick = () => showEditor(false);
+            $("model-select").onchange = (e) => switchModel(e.target.value);
+            $("btn-send").onclick = sendPrompt;
+            $("prompt-input").addEventListener("keydown", (e) => {
+                if (e.key === "Enter" && !e.shiftKey) { e.preventDefault(); sendPrompt(); }
+            });
+            $("btn-rename").onclick = () => State.currentId && renameSession(State.currentId);
+            $("btn-export").onclick = () => State.currentId && exportSession(State.currentId);
+            $("btn-delete").onclick = () => State.currentId && deleteSession(State.currentId);
+            document.querySelectorAll("#right-tabs .tab").forEach((tab) => {
+                tab.onclick = () => {
+                    document.querySelectorAll("#right-tabs .tab").forEach((t) => t.classList.remove("active"));
+                    tab.classList.add("active");
+                    $("files-pane").style.display = tab.dataset.pane === "files" ? "flex" : "none";
+                    $("editor-pane").style.display = "none";
+                    $("context-pane").style.display = tab.dataset.pane === "context" ? "flex" : "none";
+                    if (tab.dataset.pane === "context") renderContextPane();
+                };
+            });
+        }
+
+        async function sendPrompt() {
+            const input = $("prompt-input");
+            const text = input.value.trim();
+            if (!text) return;
+            input.value = "";
+            if (!State.currentId) {
+                // 无会话：自动创建（默认工作区）
+                await newSession();
+            }
+            // 乐观渲染用户消息
+            const el = document.createElement("div");
+            el.className = "msg user";
+            el.innerHTML = `<div class="bubble">${esc(text)}</div>`;
+            messagesEl.appendChild(el);
+            scrollBottom();
+            try {
+                await Acp.rpc("session/prompt",
+                    { sessionId: State.currentId, message: { content: text }, attachments: [] },
+                    "prompt");
+            } catch (e) { systemNote("发送失败: " + (e && e.message)); }
+        }
+
+        async function boot() {
+            wireEvents();
+            Acp.on("session/update", handleSessionUpdate);
+            Acp.on("peri/unstable-event", (params) => {
+                // Phase 1 仅记录；预算/重放等事件后续接入
+                console.debug("unstable-event:", params);
+            });
+            Acp.onOpen = async () => {
+                await refreshSessions().catch(() => {});
+                await refreshFileTree().catch(() => {});
+            };
+            Acp.connect();
+        }
+
+        boot();
+        </script>
+    </body>
+</html>

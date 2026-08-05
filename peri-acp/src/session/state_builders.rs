@@ -66,10 +66,10 @@ pub fn build_mode_state(pm: &SharedPermissionMode) -> SessionModeState {
 /// Returns mode, model, and thinking_effort in priority order (higher priority first).
 pub fn build_config_options(
     peri_config: &PeriConfig,
-    _provider: &LlmProvider,
+    provider: &LlmProvider,
     current_mode: PermissionMode,
 ) -> Vec<SessionConfigOption> {
-    let mut options = Vec::with_capacity(3);
+    let mut options = Vec::with_capacity(4);
 
     // ── Mode (category: mode) ──
     let current_mode_id = match current_mode {
@@ -152,5 +152,98 @@ pub fn build_config_options(
         .category(SessionConfigOptionCategory::ThoughtLevel),
     );
 
+    // ── Context window (category: model_config) ──
+    // 只读展示：上下文窗口上限。1M 由 context_1m 覆盖，否则为硬编码 200k 常量
+    // （与 `peri-acp/src/agent/builder.rs` effective_context_window 口径一致）。
+    // 追加在 thinking_effort 之后，不破坏 mode → model → thinking_effort 顺序。
+    let context_window = if provider.context_1m() {
+        1_000_000u32
+    } else {
+        provider.context_window()
+    };
+    let window_value = context_window.to_string();
+    let window_options = vec![SessionConfigSelectOption::new(
+        SessionConfigValueId::new(window_value.clone()),
+        format!("{context_window} tokens"),
+    )];
+    options.push(
+        SessionConfigOption::select(
+            SessionConfigId::new("context_window"),
+            "Context Window",
+            SessionConfigValueId::new(window_value),
+            SessionConfigSelectOptions::Ungrouped(window_options),
+        )
+        .category(SessionConfigOptionCategory::ModelConfig),
+    );
+
     options
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::provider::ProviderConfig;
+
+    fn make_config(context_1m: bool) -> (PeriConfig, LlmProvider) {
+        let mut cfg = PeriConfig::default();
+        cfg.config.active_alias = "sonnet".to_string();
+        cfg.config.providers = vec![ProviderConfig {
+            id: "test".to_string(),
+            provider_type: "anthropic".to_string(),
+            api_key: "sk-test".to_string(),
+            ..Default::default()
+        }];
+        cfg.config.profiles.sonnet.context_1m = context_1m;
+        let provider = LlmProvider::from_config(&cfg).unwrap();
+        (cfg, provider)
+    }
+
+    /// 从 config option 中取出 select 当前值。
+    fn select_value(option: &SessionConfigOption) -> &str {
+        match &option.kind {
+            agent_client_protocol_schema::v1::SessionConfigKind::Select(sel) => {
+                sel.current_value.0.as_ref()
+            }
+            other => panic!("expected Select kind, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn test_build_config_options_包含context_window_200k() {
+        let (cfg, provider) = make_config(false);
+        let opts = build_config_options(&cfg, &provider, PermissionMode::Default);
+
+        let window = opts
+            .iter()
+            .find(|o| o.id.0.as_ref() == "context_window")
+            .expect("config_options 应含 context_window");
+        assert_eq!(select_value(window), "200000");
+    }
+
+    #[test]
+    fn test_build_config_options_包含context_window_1m() {
+        let (cfg, provider) = make_config(true);
+        let opts = build_config_options(&cfg, &provider, PermissionMode::Default);
+
+        let window = opts
+            .iter()
+            .find(|o| o.id.0.as_ref() == "context_window")
+            .expect("config_options 应含 context_window");
+        assert_eq!(select_value(window), "1000000");
+    }
+
+    /// [TRAP] 顺序不变量：mode → model → thinking_effort → context_window（前缀保持）。
+    #[test]
+    fn test_build_config_options_顺序保持_mode_model_thinking() {
+        let (cfg, provider) = make_config(false);
+        let opts = build_config_options(&cfg, &provider, PermissionMode::Default);
+
+        let ids: Vec<&str> = opts.iter().map(|o| o.id.0.as_ref()).collect();
+        assert_eq!(
+            &ids[..3],
+            &["mode", "model", "thinking_effort"],
+            "前三个选项顺序必须保持，实际: {ids:?}"
+        );
+        assert_eq!(ids[3], "context_window");
+    }
 }

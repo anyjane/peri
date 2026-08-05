@@ -6,7 +6,7 @@ use std::sync::Arc;
 
 use agent_client_protocol::schema::v1::{
     CloseSessionResponse, ForkSessionResponse, ListSessionsResponse, LoadSessionResponse,
-    NewSessionResponse, ResumeSessionResponse, SessionId, SessionInfo, SessionNotification,
+    NewSessionResponse, ResumeSessionResponse, SessionId, SessionNotification,
     SetSessionConfigOptionResponse, SetSessionModeResponse,
 };
 use peri_acp::dispatch::ReplaySender;
@@ -387,36 +387,51 @@ pub(crate) async fn handle_request(
         }
 
         "session/list" => {
-            let threads = cfg
-                .thread_store
-                .list_threads()
-                .await
-                .map_err(|e| AcpError::new(-32603, format!("Failed to list sessions: {e}")))?;
-
             let cwd_filter = params.get("cwd").and_then(|v| v.as_str());
 
-            let entries: Vec<SessionInfo> = threads
-                .into_iter()
-                .filter(|t| {
-                    if let Some(cwd) = cwd_filter {
-                        t.cwd == cwd
-                    } else {
-                        true
-                    }
-                })
-                .map(|t| {
-                    SessionInfo::new(
-                        SessionId::new(t.id.clone()),
-                        std::path::PathBuf::from(t.cwd.clone()),
-                    )
-                    .title(t.title.clone())
-                    .updated_at(t.updated_at.to_rfc3339())
-                })
-                .collect();
+            let entries = dispatch::list_sessions_as_info(cfg.thread_store.as_ref(), cwd_filter)
+                .await
+                .map_err(|e| AcpError::new(-32603, format!("Failed to list sessions: {e}")))?;
 
             let resp = ListSessionsResponse::new(entries);
             serde_json::to_value(resp)
                 .map_err(|e| AcpError::new(-32603, format!("Serialize failed: {e}")))
+        }
+
+        "session/list_workspaces" => {
+            dispatch::list_workspaces(cfg.thread_store.as_ref())
+                .await
+                .map_err(|e| AcpError::new(-32603, e))
+        }
+
+        "session/list_files" => {
+            let cwd = params.get("cwd").and_then(|v| v.as_str()).unwrap_or(".");
+            let path = params.get("path").and_then(|v| v.as_str());
+            let max_depth = params
+                .get("max_depth")
+                .and_then(|v| v.as_u64())
+                .map(|d| d as usize);
+            let name_filter = params.get("name_filter").and_then(|v| v.as_str());
+            dispatch::list_files(cwd, path, max_depth, name_filter)
+                .map_err(|e| AcpError::new(-32603, e))
+        }
+
+        "session/read_file" => {
+            let cwd = params.get("cwd").and_then(|v| v.as_str()).unwrap_or(".");
+            let path = params
+                .get("path")
+                .and_then(|v| v.as_str())
+                .ok_or_else(|| AcpError::new(-32602, "missing path"))?;
+            let offset = params
+                .get("offset")
+                .and_then(|v| v.as_u64())
+                .map(|n| n as usize);
+            let limit = params
+                .get("limit")
+                .and_then(|v| v.as_u64())
+                .map(|n| n as usize);
+            dispatch::read_file(cwd, path, offset, limit)
+                .map_err(|e| AcpError::new(-32603, e))
         }
 
         "workflow/list_runs" => {
@@ -545,6 +560,30 @@ pub(crate) async fn handle_request(
             let resp = CloseSessionResponse::new();
             serde_json::to_value(resp)
                 .map_err(|e| AcpError::new(-32603, format!("Serialize failed: {e}")))
+        }
+
+        "session/delete" => {
+            let session_id = params
+                .get("sessionId")
+                .and_then(|v| v.as_str())
+                .ok_or_else(|| AcpError::new(-32602, "missing sessionId"))?;
+
+            // 活跃会话：先 cancel + 级联关闭（复用 close 语义），再删除持久化数据
+            if let Some(state) = sessions.remove(session_id) {
+                if let Some(ref token) = state.cancel_token {
+                    token.cancel();
+                }
+                info!(session_id = %session_id, "Active session deleted");
+            }
+            let _ = cfg.session_manager.close_session(session_id).await;
+
+            cfg.thread_store
+                .delete_thread(&session_id.to_string())
+                .await
+                .map_err(|e| AcpError::new(-32603, format!("Failed to delete session: {e}")))?;
+
+            info!(session_id = %session_id, "Session deleted from store");
+            Ok(serde_json::json!({ "deleted": true, "sessionId": session_id }))
         }
 
         "session/resume" => {

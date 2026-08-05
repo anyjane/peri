@@ -457,3 +457,247 @@ async fn test_rewind_routes_to_dispatch() {
     let s = sessions.get(&sid).unwrap();
     assert_eq!(s.history.len(), 0, "回退到第一条后 history 应为空");
 }
+
+/// session/list 经 `_meta` 携带 createdAt 与 messageCount（WebUI 分组/展示用）。
+#[tokio::test]
+async fn test_session_list_携带_meta_created_at与_message_count() {
+    let tmp = tempfile::TempDir::new().unwrap();
+    let peri_config = make_peri_config_with_provider(make_provider_config(
+        "a",
+        "openai",
+        "sk-openai-test",
+        "gpt-4o",
+    ));
+    let provider = LlmProvider::from_config(&peri_config).unwrap();
+    let cfg = make_server_config(peri_config, provider, &tmp);
+    let mut sessions = HashMap::new();
+    let transport: Arc<dyn peri_acp::transport::AcpTransport> = Arc::new(MockTransport);
+
+    // 创建持久化 thread 并追加 1 条消息（message_count 递增）
+    let meta = peri_agent::thread::ThreadMeta::new(tmp.path().to_str().unwrap());
+    let tid = cfg.thread_store.create_thread(meta).await.unwrap();
+    cfg.thread_store
+        .append_messages(&tid, &[peri_agent::messages::BaseMessage::human("hello")])
+        .await
+        .unwrap();
+
+    let result = handle_request("session/list", &json!({}), &cfg, &mut sessions, &transport)
+        .await
+        .unwrap();
+    let entries = result["sessions"].as_array().expect("sessions 应为数组");
+    let entry = entries
+        .iter()
+        .find(|e| e["sessionId"] == json!(tid))
+        .expect("应包含刚创建的会话");
+
+    let peri_meta = &entry["_meta"]["peri"];
+    assert!(
+        peri_meta["createdAt"].is_string(),
+        "_meta.peri.createdAt 应为 RFC3339 字符串，实际: {peri_meta}"
+    );
+    assert_eq!(
+        peri_meta["messageCount"], json!(1),
+        "_meta.peri.messageCount 应为 1（追加 1 条消息）"
+    );
+}
+
+/// session/delete 删除持久化会话（thread + messages），响应返回 deleted=true。
+#[tokio::test]
+async fn test_session_delete_删除持久化会话() {
+    let tmp = tempfile::TempDir::new().unwrap();
+    let peri_config = make_peri_config_with_provider(make_provider_config(
+        "a",
+        "openai",
+        "sk-openai-test",
+        "gpt-4o",
+    ));
+    let provider = LlmProvider::from_config(&peri_config).unwrap();
+    let cfg = make_server_config(peri_config, provider, &tmp);
+    let mut sessions = HashMap::new();
+    let transport: Arc<dyn peri_acp::transport::AcpTransport> = Arc::new(MockTransport);
+
+    // 创建持久化 thread
+    let meta = peri_agent::thread::ThreadMeta::new(tmp.path().to_str().unwrap());
+    let tid = cfg.thread_store.create_thread(meta).await.unwrap();
+
+    // 删除前 list 应包含该会话
+    let before = handle_request("session/list", &json!({}), &cfg, &mut sessions, &transport)
+        .await
+        .unwrap();
+    assert!(
+        before["sessions"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|e| e["sessionId"] == json!(tid)),
+        "删除前会话应存在"
+    );
+
+    // Act: session/delete
+    let result = handle_request(
+        "session/delete",
+        &json!({ "sessionId": tid }),
+        &cfg,
+        &mut sessions,
+        &transport,
+    )
+    .await
+    .unwrap();
+    assert_eq!(result["deleted"], json!(true));
+    assert_eq!(result["sessionId"], json!(tid));
+
+    // 删除后 list 不应再包含
+    let after = handle_request("session/list", &json!({}), &cfg, &mut sessions, &transport)
+        .await
+        .unwrap();
+    assert!(
+        !after["sessions"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|e| e["sessionId"] == json!(tid)),
+        "删除后会话不应存在"
+    );
+}
+
+/// session/delete 缺少 sessionId 时返回错误。
+#[tokio::test]
+async fn test_session_delete_缺少_session_id_返回错误() {
+    let tmp = tempfile::TempDir::new().unwrap();
+    let peri_config = make_peri_config_with_provider(make_provider_config(
+        "a",
+        "openai",
+        "sk-openai-test",
+        "gpt-4o",
+    ));
+    let provider = LlmProvider::from_config(&peri_config).unwrap();
+    let cfg = make_server_config(peri_config, provider, &tmp);
+    let mut sessions = HashMap::new();
+    let transport: Arc<dyn peri_acp::transport::AcpTransport> = Arc::new(MockTransport);
+
+    let result = handle_request("session/delete", &json!({}), &cfg, &mut sessions, &transport).await;
+    assert!(result.is_err(), "缺少 sessionId 应返回错误");
+}
+
+/// session/list_files 返回结构化条目（含目录、跳过忽略目录）。
+#[tokio::test]
+async fn test_session_list_files_返回结构化条目() {
+    let tmp = tempfile::TempDir::new().unwrap();
+    let peri_config = make_peri_config_with_provider(make_provider_config(
+        "a",
+        "openai",
+        "sk-openai-test",
+        "gpt-4o",
+    ));
+    let provider = LlmProvider::from_config(&peri_config).unwrap();
+    let cfg = make_server_config(peri_config, provider, &tmp);
+    let mut sessions = HashMap::new();
+    let transport: Arc<dyn peri_acp::transport::AcpTransport> = Arc::new(MockTransport);
+
+    std::fs::create_dir_all(tmp.path().join("src")).unwrap();
+    std::fs::write(tmp.path().join("src/main.rs"), "fn main() {}\n").unwrap();
+    std::fs::create_dir_all(tmp.path().join("target")).unwrap();
+    std::fs::write(tmp.path().join("target/x"), "ignored\n").unwrap();
+
+    let result = handle_request(
+        "session/list_files",
+        &json!({ "cwd": tmp.path() }),
+        &cfg,
+        &mut sessions,
+        &transport,
+    )
+    .await
+    .unwrap();
+    let entries = result["entries"].as_array().expect("entries 应为数组");
+    let paths: Vec<&str> = entries
+        .iter()
+        .map(|e| e["path"].as_str().unwrap())
+        .collect();
+    assert!(paths.contains(&"src/main.rs"), "应包含 src/main.rs: {paths:?}");
+    assert!(
+        !paths.iter().any(|p| p.starts_with("target")),
+        "应跳过 target: {paths:?}"
+    );
+    assert!(entries.iter().any(|e| e["name"] == "src" && e["is_dir"] == true));
+}
+
+/// session/read_file 返回内容与总行数，缺 path 报错。
+#[tokio::test]
+async fn test_session_read_file_返回内容与行数() {
+    let tmp = tempfile::TempDir::new().unwrap();
+    let peri_config = make_peri_config_with_provider(make_provider_config(
+        "a",
+        "openai",
+        "sk-openai-test",
+        "gpt-4o",
+    ));
+    let provider = LlmProvider::from_config(&peri_config).unwrap();
+    let cfg = make_server_config(peri_config, provider, &tmp);
+    let mut sessions = HashMap::new();
+    let transport: Arc<dyn peri_acp::transport::AcpTransport> = Arc::new(MockTransport);
+
+    let content: String = (1..=10).map(|i| format!("line {i}\n")).collect();
+    std::fs::write(tmp.path().join("a.txt"), &content).unwrap();
+
+    let result = handle_request(
+        "session/read_file",
+        &json!({ "cwd": tmp.path(), "path": "a.txt" }),
+        &cfg,
+        &mut sessions,
+        &transport,
+    )
+    .await
+    .unwrap();
+    assert_eq!(result["total_lines"], 10);
+    assert!(result["content"].as_str().unwrap().starts_with("line 1"));
+
+    // 缺 path
+    let err = handle_request(
+        "session/read_file",
+        &json!({ "cwd": tmp.path() }),
+        &cfg,
+        &mut sessions,
+        &transport,
+    )
+    .await;
+    assert!(err.is_err(), "缺少 path 应返回错误");
+}
+
+/// session/list_workspaces 按 cwd 去重统计。
+#[tokio::test]
+async fn test_session_list_workspaces_去重统计() {
+    let tmp = tempfile::TempDir::new().unwrap();
+    let peri_config = make_peri_config_with_provider(make_provider_config(
+        "a",
+        "openai",
+        "sk-openai-test",
+        "gpt-4o",
+    ));
+    let provider = LlmProvider::from_config(&peri_config).unwrap();
+    let cfg = make_server_config(peri_config, provider, &tmp);
+    let mut sessions = HashMap::new();
+    let transport: Arc<dyn peri_acp::transport::AcpTransport> = Arc::new(MockTransport);
+
+    cfg.thread_store
+        .create_thread(peri_agent::thread::ThreadMeta::new("/proj-a"))
+        .await
+        .unwrap();
+    cfg.thread_store
+        .create_thread(peri_agent::thread::ThreadMeta::new("/proj-a"))
+        .await
+        .unwrap();
+
+    let result = handle_request(
+        "session/list_workspaces",
+        &json!({}),
+        &cfg,
+        &mut sessions,
+        &transport,
+    )
+    .await
+    .unwrap();
+    let workspaces = result["workspaces"].as_array().unwrap();
+    assert_eq!(workspaces.len(), 1);
+    assert_eq!(workspaces[0]["cwd"], "/proj-a");
+    assert_eq!(workspaces[0]["session_count"], 2);
+}

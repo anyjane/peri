@@ -15,6 +15,8 @@ pub struct FileContent {
     pub content: String,
     pub line_start: Option<usize>,
     pub line_end: Option<usize>,
+    /// 文件总行数（截断前；目录时为 0）
+    pub total_lines: usize,
     pub truncated: bool,
     pub is_dir: bool,
 }
@@ -50,6 +52,7 @@ pub fn read_file_content(
         content,
         line_start,
         line_end,
+        total_lines: raw.lines().count(),
         truncated,
         is_dir: false,
     })
@@ -150,6 +153,7 @@ fn read_directory(dir: &Path, display_path: &str) -> FileContent {
         content,
         line_start: None,
         line_end: None,
+        total_lines: 0,
         truncated: false,
         is_dir: true,
     }

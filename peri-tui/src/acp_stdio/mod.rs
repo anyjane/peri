@@ -9,7 +9,42 @@ mod notification;
 mod session;
 mod transport;
 
+use crate::acp_server::AcpServerConfig;
+
 // ─── run_acp_stdio ───────────────────────────────────────────────────────
+
+/// 构建 Web 前端（`peri web --client`）的 ACP Server 配置。
+///
+/// 复用 stdio 的完整初始化（config/provider/cron/MCP/plugins/hooks/thread store/
+/// langfuse/session_manager），转换为 transport 无关的 [`AcpServerConfig`]，
+/// 供 `run_acp_server` 驱动（WebSocket 传输见 `crate::web`）。
+pub async fn build_web_acp_config(cwd: String) -> anyhow::Result<AcpServerConfig> {
+    let ctx = init::init_stdio_context(cwd).await?;
+
+    // plugin_hooks = hook_groups 拍平（与 launch.rs 的 flat_hooks 口径一致）
+    let plugin_hooks = ctx.hook_groups.iter().flatten().cloned().collect();
+
+    Ok(AcpServerConfig {
+        provider: ctx.provider.clone(),
+        peri_config: ctx.peri_config.clone(),
+        permission_mode: ctx.permission_mode.clone(),
+        cron_scheduler: Some(ctx.cron_scheduler.clone()),
+        mcp_pool: ctx.mcp_pool.clone(),
+        channel_state: ctx.channel_state.clone(),
+        plugin_skill_roots: ctx.plugin_skill_roots.clone(),
+        plugin_agent_dirs: ctx.plugin_agent_dirs.clone(),
+        plugin_hooks,
+        plugin_loaded: ctx.plugin_loaded.clone(),
+        hook_groups: ctx.hook_groups.clone(),
+        plugin_lsp_servers: ctx.plugin_lsp_servers.clone(),
+        tool_search_index: ctx.tool_search_index.clone(),
+        shared_tools: ctx.shared_tools.clone(),
+        thread_store: ctx.thread_store.clone(),
+        langfuse_session: ctx.langfuse_session.clone(),
+        config_path: crate::config::config_path(),
+        session_manager: ctx.session_manager.clone(),
+    })
+}
 
 pub async fn run_acp_stdio(cwd: String) -> anyhow::Result<()> {
     let ctx = init::init_stdio_context(cwd).await?;
@@ -154,6 +189,66 @@ pub async fn run_acp_stdio(cwd: String) -> anyhow::Result<()> {
                             responder,
                             cx: ConnectionTo<Client>| {
                     session::config::handle_update_config(&ctx, req, responder, cx).await
+                }
+            },
+            agent_client_protocol::on_receive_request!(),
+        )
+        // ── session/delete (custom extension) ──
+        .on_receive_request(
+            {
+                let ctx = ctx_clone.clone();
+                async move |req: agent_client_protocol::UntypedMessage,
+                            responder,
+                            _cx: ConnectionTo<Client>| {
+                    session::control::handle_delete(&ctx, req, responder).await
+                }
+            },
+            agent_client_protocol::on_receive_request!(),
+        )
+        // ── session/rename (custom extension) ──
+        .on_receive_request(
+            {
+                let ctx = ctx_clone.clone();
+                async move |req: agent_client_protocol::UntypedMessage,
+                            responder,
+                            cx: ConnectionTo<Client>| {
+                    session::control::handle_rename(&ctx, req, responder, cx).await
+                }
+            },
+            agent_client_protocol::on_receive_request!(),
+        )
+        // ── session/list_workspaces (custom extension) ──
+        .on_receive_request(
+            {
+                let ctx = ctx_clone.clone();
+                async move |req: agent_client_protocol::UntypedMessage,
+                            responder,
+                            _cx: ConnectionTo<Client>| {
+                    session::control::handle_list_workspaces(&ctx, req, responder).await
+                }
+            },
+            agent_client_protocol::on_receive_request!(),
+        )
+        // ── session/list_files (custom extension) ──
+        .on_receive_request(
+            {
+                let ctx = ctx_clone.clone();
+                async move |req: agent_client_protocol::UntypedMessage,
+                            responder,
+                            _cx: ConnectionTo<Client>| {
+                    session::control::handle_list_files(&ctx, req, responder).await
+                }
+            },
+            agent_client_protocol::on_receive_request!(),
+        )
+        // ── session/read_file (custom extension) ──
+        .on_receive_request(
+            {
+                let ctx = ctx_clone.clone();
+                async move |req: agent_client_protocol::UntypedMessage,
+                            responder,
+                            _cx: ConnectionTo<Client>| {
+                    session::control::handle_read_file(&ctx, req, responder).await
                 }
             },
             agent_client_protocol::on_receive_request!(),

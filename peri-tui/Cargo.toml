@@ -45,6 +45,7 @@ peri-acp = { path = "../peri-acp" }
 peri-workflow = { path = "../peri-workflow" }
 peri-acp-types = { path = "../peri-acp-types" }
 peri-web-pty = { path = "../peri-web-pty" }
+axum = { workspace = true, features = ["ws"] }
 agent-client-protocol = { version = "1.2", features = ["unstable"] }
 agent-client-protocol-schema = { version = "1.4", features = ["unstable_elicitation"] }
 unicode-width = "0.2"

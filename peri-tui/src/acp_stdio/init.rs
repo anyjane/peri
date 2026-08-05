@@ -11,7 +11,7 @@ use peri_middlewares::hooks::RegisteredHook;
 use peri_middlewares::mcp::{McpClientPool, McpInitStatus};
 use peri_middlewares::prelude::{PermissionMode, SharedPermissionMode};
 use peri_middlewares::tool_search::ToolSearchIndex;
-use peri_tui::app::agent::LlmProvider;
+use crate::app::agent::LlmProvider;
 
 use super::context::StdioContext;
 
@@ -30,7 +30,7 @@ pub(super) async fn init_stdio_context(cwd: String) -> anyhow::Result<Arc<StdioC
         .to_string();
 
     // 加载配置
-    let peri_config = peri_tui::config::load().unwrap_or_default();
+    let peri_config = crate::config::load().unwrap_or_default();
     let provider = LlmProvider::from_config(&peri_config)
         .or_else(LlmProvider::from_env)
         .ok_or_else(|| anyhow::anyhow!("No LLM provider configured. Set ANTHROPIC_API_KEY or OPENAI_API_KEY, or configure ~/.peri/settings.json"))?;
@@ -110,10 +110,10 @@ pub(super) async fn init_stdio_context(cwd: String) -> anyhow::Result<Arc<StdioC
 
     // 初始化 thread 存储（失败时 fallback 到临时目录）
     let thread_store: Arc<dyn ThreadStore> =
-        match peri_tui::thread::SqliteThreadStore::default_path().await {
+        match crate::thread::SqliteThreadStore::default_path().await {
             Ok(store) => Arc::new(store),
             Err(_) => Arc::new(
-                peri_tui::thread::SqliteThreadStore::new(
+                crate::thread::SqliteThreadStore::new(
                     std::env::temp_dir().join("zen-threads.db"),
                 )
                 .await
@@ -152,7 +152,7 @@ pub(super) async fn init_stdio_context(cwd: String) -> anyhow::Result<Arc<StdioC
     // 构建共享的 ServerContext，所有请求处理器通过 Arc 共享
     Ok(Arc::new(StdioContext {
         provider: Arc::new(RwLock::new(provider)),
-        peri_config: RwLock::new(peri_config),
+        peri_config: Arc::new(RwLock::new(peri_config)),
         permission_mode,
         cron_scheduler,
         mcp_pool,

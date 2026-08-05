@@ -8,7 +8,7 @@ use super::context::StdioContext;
 pub(super) fn switch_model(ctx: &StdioContext, sid: &str, model_id: &str) -> Option<String> {
     let new_provider = {
         let cfg = ctx.peri_config.read();
-        peri_tui::app::agent::LlmProvider::from_config_for_alias(&cfg, model_id)
+        crate::app::agent::LlmProvider::from_config_for_alias(&cfg, model_id)
     };
     let name = new_provider.as_ref().map(|p| p.model_name().to_string());
     if let Some(p) = new_provider {

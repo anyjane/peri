@@ -8,7 +8,7 @@ use agent_client_protocol::{
     },
 };
 use peri_acp::session::state_builders::{apply_profile_effort, parse_permission_mode};
-use peri_tui::app::agent::LlmProvider;
+use crate::app::agent::LlmProvider;
 
 use super::super::{context::StdioContext, model, notification};
 
@@ -117,7 +117,7 @@ pub(crate) async fn handle_update_config(
         .to_string();
     let config_val = req.params().get("config").cloned().unwrap_or_default();
 
-    let new_cfg: peri_tui::config::PeriConfig = serde_json::from_value(config_val)
+    let new_cfg: crate::config::PeriConfig = serde_json::from_value(config_val)
         .map_err(|e| Error::invalid_request().data(format!("Invalid config: {e}")))?;
 
     // Validate providers
@@ -125,7 +125,7 @@ pub(crate) async fn handle_update_config(
         return Err(Error::invalid_request().data("providers cannot be empty"));
     }
     // Profile 是唯一事实源：各 profile 引用的 provider 必须存在于 providers
-    for alias in peri_tui::config::Profiles::ALL {
+    for alias in crate::config::Profiles::ALL {
         let pid = new_cfg
             .config
             .profiles
@@ -139,7 +139,7 @@ pub(crate) async fn handle_update_config(
     }
     // active_alias 必须是固定档位键（大小写不敏感，与 Profiles::get 行为一致），
     // 否则后续依赖 active_alias 的处理会静默 no-op
-    if !peri_tui::config::Profiles::ALL
+    if !crate::config::Profiles::ALL
         .iter()
         .any(|a| a.eq_ignore_ascii_case(&new_cfg.config.active_alias))
     {
@@ -151,7 +151,7 @@ pub(crate) async fn handle_update_config(
 
     *ctx.peri_config.write() = new_cfg.clone();
 
-    if let Some(p) = peri_tui::app::agent::LlmProvider::from_config(&new_cfg) {
+    if let Some(p) = crate::app::agent::LlmProvider::from_config(&new_cfg) {
         tracing::info!(
             model = %p.model_name(),
             "Provider updated via session/update_config"
