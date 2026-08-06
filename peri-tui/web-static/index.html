@@ -10,17 +10,30 @@
                 --bg: #16161e; --panel: #1e1e28; --panel2: #262633; --border: #33334a;
                 --fg: #e0e0e6; --dim: #8a8a99; --accent: #74c0fc; --ok: #51cf66; --err: #ff6b6b;
                 --warn: #ffd43b; --mono: ui-monospace, SFMono-Regular, Menlo, monospace;
+                --right-w: 380px;
             }
             html, body { height: 100%; }
             body {
                 font-family: system-ui, sans-serif; font-size: 14px; color: var(--fg);
                 background: var(--bg); overflow: hidden; display: flex; flex-direction: column;
             }
-            #app { display: grid; grid-template-columns: 300px 1fr 380px; grid-template-rows: minmax(0, 1fr);
+            #app { display: grid; grid-template-columns: 300px 1fr 6px var(--right-w); grid-template-rows: minmax(0, 1fr);
                    flex: 1; min-height: 0; }
+            #app.left-collapsed { grid-template-columns: 0px 1fr 6px var(--right-w); }
+            #app.right-collapsed { grid-template-columns: 300px 1fr 6px 0px; }
+            #app.left-collapsed.right-collapsed { grid-template-columns: 0px 1fr 6px 0px; }
             .panel { background: var(--panel); border-right: 1px solid var(--border); display: flex;
                      flex-direction: column; min-width: 0; min-height: 0; }
             .panel:last-child { border-right: none; }
+            /* 右栏与主区之间的拖拽分隔条 */
+            #resize-r { position: relative; background: var(--border); cursor: col-resize; }
+            #resize-r:hover { background: var(--accent); }
+            #resize-r.active { background: var(--accent); }
+            #resize-r .expand { display: none; position: absolute; top: 10px; left: 50%;
+                                transform: translateX(-50%); padding: 2px 6px; z-index: 5;
+                                box-shadow: 0 0 6px rgba(0,0,0,.5); }
+            #resize-r.collapsed { cursor: pointer; }
+            #resize-r.collapsed .expand { display: block; }
             .panel-head { padding: 8px 10px; font-size: 12px; font-weight: 600; color: var(--dim);
                           border-bottom: 1px solid var(--border); display: flex; gap: 6px; align-items: center; }
             .panel-head .spacer { flex: 1; }
@@ -47,11 +60,16 @@
             .sess { padding: 6px 10px; cursor: pointer; border-left: 2px solid transparent; }
             .sess:hover { background: var(--panel2); }
             .sess.active { background: #232d3f; border-left-color: var(--accent); }
+            .sess.hidden { opacity: 0.55; }
+            .sess.hidden .t::after { content: "（已隐藏）"; color: var(--dim); font-size: 11px; margin-left: 6px; }
             .sess .t { font-size: 13px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
             .sess .m { font-size: 11px; color: var(--dim); }
             .sess .ops { display: none; gap: 4px; margin-top: 2px; }
             .sess:hover .ops { display: flex; }
             .sess .ops button { font-size: 11px; padding: 0 5px; }
+            #show-hidden-wrap { display: flex; align-items: center; gap: 4px; padding: 0 8px 6px;
+                                font-size: 11px; color: var(--dim); user-select: none; cursor: pointer; }
+            #show-hidden-wrap input { accent-color: var(--accent); cursor: pointer; }
 
             /* ── 主区 ── */
             #main { display: flex; flex-direction: column; min-width: 0; min-height: 0; }
@@ -59,6 +77,17 @@
                          align-items: center; gap: 8px; flex-shrink: 0; }
             #main-title { font-weight: 600; flex: 1; overflow: hidden; text-overflow: ellipsis;
                           white-space: nowrap; }
+            /* 请求标题栏：固定在输出顶部，指示当前 agent 处理的用户请求原文 */
+            #request-title { padding: 4px 12px; border-bottom: 1px solid var(--border);
+                             display: flex; align-items: center; gap: 8px; font-size: 12px;
+                             flex-shrink: 0; background: #1b1b26; user-select: none; }
+            #request-title .rt-label { color: var(--dim); flex-shrink: 0; }
+            #request-title .rt-text { flex: 1; min-width: 0; color: var(--accent);
+                                      white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+                                      cursor: pointer; }
+            #request-title .rt-text:hover { text-decoration: underline; }
+            #request-title .rt-hint { color: var(--dim); flex-shrink: 0; font-size: 11px; }
+            #request-title input#rt-maxlen { width: 52px; padding: 1px 4px; font-size: 11px; }
             #messages { flex: 1; min-height: 0; overflow-y: auto; padding: 12px 16px; }
             .msg { margin-bottom: 12px; max-width: 100%; }
             .msg.user { display: flex; justify-content: flex-end; }
@@ -131,9 +160,14 @@
                                     text-overflow: ellipsis; white-space: nowrap; }
 
             /* ── 右栏 ── */
-            #right-tabs { display: flex; border-bottom: 1px solid var(--border); }
+            #right-tabs { display: flex; align-items: center; border-bottom: 1px solid var(--border); }
+            #right-tabs .spacer { flex: 1; }
             #right-tabs .tab { padding: 6px 12px; cursor: pointer; font-size: 12px; color: var(--dim); }
             #right-tabs .tab.active { color: var(--fg); border-bottom: 2px solid var(--accent); }
+            #btn-collapse-right { margin-right: 6px; }
+            /* 折叠/展开入口固定在主标题栏（#btn-toggle-right，永远可见可点），
+               不依赖 0 宽面板内的悬浮按钮——避免折叠后无法恢复。 */
+            #btn-toggle-right { margin-left: 4px; }
             #right-body { flex: 1; overflow: hidden; display: flex; flex-direction: column; }
             #files-pane { flex: 1; display: flex; flex-direction: column; min-height: 0; }
             #file-search { margin: 8px; }
@@ -179,6 +213,8 @@
             <div class="panel" id="sidebar">
                 <div class="panel-head">会话
                     <span class="spacer"></span>
+                    <button class="btn" id="btn-toggle-hidden" title="显示/隐藏被隐藏的会话">隐藏</button>
+                    <button class="btn" id="btn-collapse-left" title="折叠会话列表">«</button>
                     <button class="btn primary" id="btn-new-session">+ 新建</button>
                 </div>
                 <div id="workspace-bar">
@@ -186,15 +222,26 @@
                 </div>
                 <input type="text" id="session-search" placeholder="搜索会话…" />
                 <div id="session-list"></div>
+                <label id="show-hidden-wrap" title="在列表中显示已隐藏的会话">
+                    <input type="checkbox" id="chk-show-hidden" /> 显示已隐藏的会话
+                </label>
             </div>
 
             <!-- 主区 -->
             <div id="main">
                 <div id="main-head">
+                    <button class="btn" id="btn-expand-left" title="展开会话列表" style="display:none">☰</button>
                     <span id="main-title">未选择会话</span>
                     <button class="btn" id="btn-rename">重命名</button>
                     <button class="btn" id="btn-export">导出</button>
                     <button class="btn danger" id="btn-delete">删除</button>
+                    <button class="btn" id="btn-toggle-right" title="折叠/展开右栏">»</button>
+                </div>
+                <div id="request-title" title="双击跳转到该请求在输出中的位置">
+                    <span class="rt-label">请求</span>
+                    <span class="rt-text" id="rt-text">—</span>
+                    <input type="number" id="rt-maxlen" min="10" max="500" step="10" title="标题最大显示字符数" />
+                    <span class="rt-hint">双击标题跳转 · 选中 Agent 输出自动关联</span>
                 </div>
                 <div id="messages"></div>
                 <div id="input-bar">
@@ -216,11 +263,18 @@
                 </div>
             </div>
 
+            <!-- 右栏分隔条（拖拽调整宽度；折叠后含展开按钮） -->
+            <div id="resize-r" title="拖拽调整右栏宽度">
+                <button class="btn expand" id="btn-expand-right" title="展开右栏">«</button>
+            </div>
+
             <!-- 右栏 -->
             <div class="panel" id="right">
                 <div id="right-tabs">
                     <div class="tab active" data-pane="files">文件</div>
                     <div class="tab" data-pane="context">上下文</div>
+                    <span class="spacer"></span>
+                    <button class="btn" id="btn-collapse-right" title="折叠/展开右栏">»</button>
                 </div>
                 <div id="right-body">
                     <div id="files-pane">
@@ -403,6 +457,13 @@
             replaying: false,
             // 显示偏好（前端本地）：思考结果是否自动展开，默认展开（localStorage 持久化）
             autoExpandThinking: localStorage.getItem("peri.autoExpandThinking") !== "0",
+            // 会话侧栏：是否显示已隐藏的会话（localStorage 持久化）
+            showHidden: localStorage.getItem("peri.showHidden") === "1",
+            // session/load 防重复：同会话在途加载时忽略冗余点击（双击只加载一次）
+            loadingSessionId: null,
+            // 请求标题栏：当前标题关联的用户消息
+            titleRequest: null,          // { mid, text }
+            titleMaxLen: parseInt(localStorage.getItem("peri.titleMaxLen") || "80", 10) || 80,
             // 输入补全
             completion: null,           // { kind, start, prefixLen, items, index }
             availableCommands: BUILTIN_COMMANDS.map((c) => ({ ...c })),  // 兜底内置；通知到达时替换
@@ -417,11 +478,13 @@
         // ═══════════════ 会话侧栏 ═══════════════
         async function refreshSessions() {
             const [list, workspaces] = await Promise.all([
-                Acp.rpc("session/list", {}, "session/list").catch(() => ({ sessions: [] })),
+                // includeHidden：显示已隐藏的会话（含用户主动隐藏的会话）
+                Acp.rpc("session/list", { includeHidden: State.showHidden }, "session/list")
+                    .catch(() => ({ sessions: [] })),
                 Acp.rpc("session/list_workspaces", {}, "list_workspaces").catch(() => ({ workspaces: [] })),
             ]);
             State.sessions = (list.sessions || []).sort((a, b) =>
-                (b.updated_at || "").localeCompare(a.updated_at || ""));
+                (b.updatedAt || b.updated_at || "").localeCompare(a.updatedAt || a.updated_at || ""));
             State.workspaces = workspaces.workspaces || [];
             renderWorkspaceSelect();
             renderSessionList();
@@ -436,12 +499,24 @@
             sel.innerHTML = `<option value="." ${!cur ? "selected" : ""}>当前目录</option>` + opts;
         }
 
+        // 会话是否有效：有消息的会话才展示。空会话（无标题、messageCount=0）是
+        // “创建后从未发过消息”的残留（如点击 + 新建后直接放弃），列表中无意义。
+        // 例外：当前正在使用的会话即使为空也保留可见，避免新建会话后从列表消失。
+        function isMeaningfulSession(s) {
+            const meta = (s._meta && s._meta.peri) || {};
+            if (s.sessionId === State.currentId) return true;
+            const count = Number(meta.messageCount) || 0;
+            return count > 0;
+        }
+
         function renderSessionList() {
             const q = ($("session-search").value || "").toLowerCase();
             const box = $("session-list");
-            const filtered = State.sessions.filter((s) =>
-                !q || ((s.title || s.session_id) || "").toLowerCase().includes(q) ||
-                (s.cwd || "").toLowerCase().includes(q));
+            const filtered = State.sessions.filter((s) => {
+                if (!isMeaningfulSession(s)) return false;
+                return !q || ((s.title || s.sessionId) || "").toLowerCase().includes(q) ||
+                    (s.cwd || "").toLowerCase().includes(q);
+            });
             const groups = new Map();
             for (const s of filtered) {
                 const cwd = s.cwd || ".";
@@ -452,13 +527,19 @@
             for (const [cwd, list] of groups) {
                 html += `<div class="wgroup">${esc(cwd)}</div>`;
                 for (const s of list) {
-                    const title = s.title || s.session_id;
+                    const title = s.title || s.sessionId;
                     const meta = (s._meta && s._meta.peri) || {};
-                    const active = s.session_id === State.currentId ? " active" : "";
-                    html += `<div class="sess${active}" data-sid="${esc(s.session_id)}" data-cwd="${esc(s.cwd || ".")}">
+                    const active = s.sessionId === State.currentId ? " active" : "";
+                    const hidden = meta.hidden ? " hidden" : "";
+                    // 隐藏/显示操作：未隐藏会话提供“隐藏”，已隐藏会话提供“显示”
+                    const hideBtn = hidden
+                        ? `<button class="btn" data-act="show">显示</button>`
+                        : `<button class="btn" data-act="hide">隐藏</button>`;
+                    html += `<div class="sess${active}${hidden}" data-sid="${esc(s.sessionId)}" data-cwd="${esc(s.cwd || ".")}">
                         <div class="t">${esc(title)}</div>
-                        <div class="m">${fmtNum(meta.messageCount)} 条 · ${fmtTime(s.updated_at)}</div>
+                        <div class="m">${fmtNum(meta.messageCount)} 条 · ${fmtTime(s.updatedAt || s.updated_at)}</div>
                         <div class="ops">
+                            ${hideBtn}
                             <button class="btn" data-act="rename">改名</button>
                             <button class="btn" data-act="export">导出</button>
                             <button class="btn danger" data-act="delete">删</button>
@@ -478,10 +559,27 @@
                     if (act === "rename") renameSession(sid);
                     else if (act === "export") exportSession(sid);
                     else if (act === "delete") deleteSession(sid);
+                    else if (act === "hide") setSessionHidden(sid, true);
+                    else if (act === "show") setSessionHidden(sid, false);
                     return;
                 }
                 loadSession(sid, sessEl.dataset.cwd);
             };
+        }
+
+        // 会话隐藏/显示（后端持久化 hidden 标记）
+        async function setSessionHidden(sid, hidden) {
+            try {
+                await Acp.rpc("session/set_hidden", { sessionId: sid, hidden }, "session/set_hidden");
+                toast(hidden ? "会话已隐藏（可在「显示已隐藏的会话」中找回）" : "会话已恢复显示");
+                await refreshSessions();
+            } catch (e) { toast("操作失败: " + (e && e.message)); }
+        }
+
+        function toggleShowHidden() {
+            State.showHidden = $("chk-show-hidden").checked;
+            localStorage.setItem("peri.showHidden", State.showHidden ? "1" : "0");
+            refreshSessions();
         }
 
         async function newSession() {
@@ -500,25 +598,37 @@
         }
 
         async function loadSession(sid, cwd) {
-            State.currentId = sid;
-            State.currentCwd = cwd || ".";
-            State.tokens = { used: 0, input: 0, output: 0, cacheRead: 0, cacheWrite: 0 };
-            // 切换会话：丢弃遗留的排队输入（属于上一会话）
-            State.inputQueue = [];
-            State.prompting = false;
-            State.cancelRequested = false;
-            renderPromptState();
-            renderInputQueue();
-            updateTokenBar();
-            clearMessages();
+            // 防重复：同一会话的加载已在途时，忽略冗余点击（双击事件会触发两次 click）。
+            // 不同会话的点击会强制重新加载（重新分配 loadingSessionId）。
+            if (State.loadingSessionId === sid) return;
+            State.loadingSessionId = sid;
             try {
-                const res = await Acp.rpc("session/load", { sessionId: sid }, "session/load");
-                // 标题经 session/update 通知刷新；此处兜底
-                onConfigOptions(res.configOptions);
-                // 历史经 replay 通知回放，由消息处理器累积渲染
-                toast("已加载会话");
-            } catch (e) { toast("加载失败: " + (e && e.message)); }
-            renderSessionList();
+                State.currentId = sid;
+                State.currentCwd = cwd || ".";
+                // 顶部标题：显示所加载会话的标题（列表数据优先，兜底显示 sessionId）
+                const sessInfo = State.sessions.find((s) => s.sessionId === sid);
+                $("main-title").textContent = (sessInfo && sessInfo.title) || "会话 " + String(sid).slice(0, 8);
+                State.tokens = { used: 0, input: 0, output: 0, cacheRead: 0, cacheWrite: 0 };
+                // 切换会话：丢弃遗留的排队输入（属于上一会话）
+                State.inputQueue = [];
+                State.prompting = false;
+                State.cancelRequested = false;
+                renderPromptState();
+                renderInputQueue();
+                updateTokenBar();
+                clearMessages();
+                setRequestTitle(null, null);
+                try {
+                    const res = await Acp.rpc("session/load", { sessionId: sid }, "session/load");
+                    // 标题经 session/update 通知刷新；此处兜底
+                    onConfigOptions(res.configOptions);
+                    // 历史经 replay 通知回放，由消息处理器累积渲染
+                    toast("已加载会话");
+                } catch (e) { toast("加载失败: " + (e && e.message)); }
+                renderSessionList();
+            } finally {
+                State.loadingSessionId = null;
+            }
         }
 
         async function renameSession(sid) {
@@ -636,6 +746,89 @@
             messagesEl.appendChild(el);
         }
 
+        // ═══════════════ 请求标题栏（输出顶部固定标题） ═══════════════
+        // 指示当前 agent 处理的用户请求原文；双击跳转到该请求位置；
+        // 鼠标选中任意 Agent 输出时，标题切换到该输出归属的用户请求。
+
+        // 单行截断：按标题最大字符数（titleMaxLen）裁剪，保留换行为空格
+        function truncateTitle(text) {
+            const max = State.titleMaxLen;
+            const one = String(text || "").replace(/\s+/g, " ");
+            if (one.length <= max) return one;
+            return one.slice(0, max) + "…";
+        }
+
+        // text=null 清空标题；否则设置标题并记录归属的用户消息 mid（用于双击跳转）
+        function setRequestTitle(text, mid) {
+            if (text === null || text === undefined) {
+                State.titleRequest = null;
+                $("rt-text").textContent = "—";
+                $("rt-text").title = "";
+                return;
+            }
+            State.titleRequest = { mid: mid || null, text: String(text) };
+            $("rt-text").textContent = truncateTitle(text);
+            $("rt-text").title = "双击跳转到该请求在输出中的位置";
+        }
+
+        // 用户消息（live 乐观渲染 / replay 回放 / 流式 echo）到达时更新标题
+        function updateTitleFromUserMessage(msg) {
+            if (msg && msg.text) setRequestTitle(msg.text, msg.mid);
+        }
+
+        // 双击标题：滚动到该用户请求在输出窗口中的位置
+        function jumpToTitleRequest() {
+            const tr = State.titleRequest;
+            if (!tr) return;
+            // 优先按 mid 精确定位；mid 缺失（乐观渲染）时按文本前缀匹配
+            let target = null;
+            if (tr.mid) {
+                target = State.messages.find((m) => m.kind === "user" && m.mid === tr.mid);
+            }
+            if (!target) {
+                const prefix = String(tr.text).slice(0, 40);
+                target = State.messages.find((m) =>
+                    m.kind === "user" && m.text && m.text.slice(0, 40) === prefix);
+            }
+            if (target && target.el) {
+                target.el.scrollIntoView({ block: "start", behavior: "smooth" });
+                // 短暂高亮目标消息
+                target.el.style.transition = "background 0.6s";
+                target.el.style.background = "#2f3a52";
+                setTimeout(() => { target.el.style.background = ""; }, 900);
+            } else {
+                toast("未找到该请求在输出中的位置");
+            }
+        }
+
+        // 鼠标选中输出内容：若选区落在消息区（Agent 正文 / 思考块 / 工具卡片），
+        // 标题切换到该输出归属的用户请求——按 DOM 顺序向前找最近的一条用户消息。
+        function onOutputSelection() {
+            const sel = window.getSelection && window.getSelection();
+            if (!sel || !sel.rangeCount) return;
+            if (!sel.toString()) return;
+            // 1. 定位到 #messages 内包含选区的 .msg / .toolcard 元素
+            let node = sel.anchorNode;
+            let anchor = (node && node.nodeType === 3) ? node.parentElement : node;
+            while (anchor && anchor !== messagesEl) {
+                if (anchor.classList &&
+                    (anchor.classList.contains("msg") || anchor.classList.contains("toolcard"))) break;
+                anchor = anchor.parentElement;
+            }
+            if (!anchor || anchor === messagesEl) return;
+            // 2. 用户气泡自身不触发切换（用户选中自己的输入）
+            if (anchor.classList.contains("msg") && anchor.classList.contains("user")) return;
+            // 3. 向前找最近一条用户消息（.msg / .toolcard 都是 #messages 的直接子节点）
+            let el = anchor.previousElementSibling;
+            while (el) {
+                if (el.classList && el.classList.contains("msg") && el.classList.contains("user")) {
+                    const m = State.messages.find((mm) => mm.el === el);
+                    if (m && m.text) { setRequestTitle(m.text, m.mid); return; }
+                }
+                el = el.previousElementSibling;
+            }
+        }
+
         // chunk 所属消息 id：协议载荷为 camelCase `messageId`，兼容旧 snake_case。
         function chunkMid(u) {
             return u.messageId || u.message_id || null;
@@ -671,6 +864,8 @@
                 State.curUser.text += text;
                 renderMessage(State.curUser);
                 State.lastAppend = State.curUser;
+                // 请求标题栏：用户输入到达即成为当前请求标题
+                updateTitleFromUserMessage(State.curUser);
                 scrollBottom();
                 return;
             }
@@ -1121,6 +1316,95 @@
             }
         }
 
+        // ═══════════════ 左/右栏折叠（会话列表 / 文件·上下文）+ 右栏拖拽调宽 ═══════════════
+        // 折叠状态与宽度 localStorage 持久化；右栏宽度经 CSS 变量 --right-w 控制。
+        const RIGHT_MIN = 220, RIGHT_MAX = 900;
+
+        function getRightWidth() {
+            const w = parseInt(localStorage.getItem("peri.rightWidth") || "", 10);
+            return (w >= RIGHT_MIN && w <= RIGHT_MAX) ? w : 380;
+        }
+
+        // ── 左栏（会话列表）折叠/展开 ──
+        function applyLeftLayout(collapsed) {
+            $("app").classList.toggle("left-collapsed", collapsed);
+            $("btn-collapse-left").style.display = collapsed ? "none" : "";
+            $("btn-expand-left").style.display = collapsed ? "" : "none";
+        }
+
+        function toggleLeftPanel() {
+            const collapsed = !$("app").classList.contains("left-collapsed");
+            localStorage.setItem("peri.leftCollapsed", collapsed ? "1" : "0");
+            applyLeftLayout(collapsed);
+        }
+
+        function applyRightLayout(collapsed) {
+            const app = $("app");
+            const glyph = collapsed ? "«" : "»";
+            const tip = collapsed ? "展开右栏" : "折叠右栏";
+            if (collapsed) {
+                app.classList.add("right-collapsed");
+                $("resize-r").classList.add("collapsed");
+            } else {
+                app.classList.remove("right-collapsed");
+                $("resize-r").classList.remove("collapsed");
+                document.documentElement.style.setProperty("--right-w", getRightWidth() + "px");
+            }
+            // 两个入口同步状态：右栏内按钮（折叠用）+ 主标题栏按钮（永远可见，恢复兜底）
+            $("btn-collapse-right").textContent = glyph;
+            $("btn-collapse-right").title = tip;
+            $("btn-toggle-right").textContent = glyph;
+            $("btn-toggle-right").title = tip;
+            $("btn-expand-right").style.display = collapsed ? "" : "none";
+        }
+
+        function toggleRightPanel() {
+            const collapsed = !$("app").classList.contains("right-collapsed");
+            localStorage.setItem("peri.rightCollapsed", collapsed ? "1" : "0");
+            applyRightLayout(collapsed);
+        }
+
+        function setupRightResize() {
+            const bar = $("resize-r");
+            let dragging = false;
+            bar.addEventListener("mousedown", (e) => {
+                // 折叠状态下分隔条只做"展开"入口，不响应拖拽
+                if (bar.classList.contains("collapsed")) return;
+                e.preventDefault();
+                dragging = true;
+                bar.classList.add("active");
+                document.body.style.cursor = "col-resize";
+                const onMove = (ev) => {
+                    if (!dragging) return;
+                    // 主列左边 300px，右栏右边缘 = viewport 宽 - clientX
+                    const w = window.innerWidth - ev.clientX;
+                    const clamped = Math.max(RIGHT_MIN, Math.min(RIGHT_MAX, w));
+                    document.documentElement.style.setProperty("--right-w", clamped + "px");
+                    localStorage.setItem("peri.rightWidth", String(clamped));
+                };
+                const onUp = () => {
+                    dragging = false;
+                    bar.classList.remove("active");
+                    document.body.style.cursor = "";
+                    document.removeEventListener("mousemove", onMove);
+                    document.removeEventListener("mouseup", onUp);
+                };
+                document.addEventListener("mousemove", onMove);
+                document.addEventListener("mouseup", onUp);
+            });
+            // 折叠后点击分隔条（或其上的展开按钮）恢复显示
+            bar.addEventListener("click", (e) => {
+                if (bar.classList.contains("collapsed")) {
+                    e.stopPropagation();
+                    localStorage.setItem("peri.rightCollapsed", "0");
+                    applyRightLayout(false);
+                }
+            });
+            // 初始化
+            applyLeftLayout(localStorage.getItem("peri.leftCollapsed") === "1");
+            applyRightLayout(localStorage.getItem("peri.rightCollapsed") === "1");
+        }
+
         // ═══════════════ 事件绑定 + 启动 ═══════════════
         function wireEvents() {
             $("btn-new-session").onclick = newSession;
@@ -1218,6 +1502,39 @@
             $("btn-rename").onclick = () => State.currentId && renameSession(State.currentId);
             $("btn-export").onclick = () => State.currentId && exportSession(State.currentId);
             $("btn-delete").onclick = () => State.currentId && deleteSession(State.currentId);
+            // ── 会话隐藏/显示 ──
+            $("chk-show-hidden").checked = State.showHidden;
+            $("chk-show-hidden").onchange = toggleShowHidden;
+            $("btn-toggle-hidden").onclick = () => {
+                $("chk-show-hidden").checked = !State.showHidden;
+                toggleShowHidden();
+            };
+            // ── 请求标题栏：双击跳转 + 最大字符设置 ──
+            $("rt-text").ondblclick = jumpToTitleRequest;
+            $("rt-maxlen").value = State.titleMaxLen;
+            $("rt-maxlen").onchange = () => {
+                const v = parseInt($("rt-maxlen").value, 10);
+                State.titleMaxLen = (v >= 10 && v <= 500) ? v : 80;
+                localStorage.setItem("peri.titleMaxLen", String(State.titleMaxLen));
+                if (State.titleRequest) setRequestTitle(State.titleRequest.text, State.titleRequest.mid);
+            };
+            // 鼠标选中 Agent 输出 → 标题切换到该输出归属的用户请求
+            messagesEl.addEventListener("mouseup", onOutputSelection);
+            document.addEventListener("selectionchange", () => {
+                const sel = window.getSelection && window.getSelection();
+                if (sel && sel.rangeCount && sel.toString() &&
+                    sel.anchorNode && messagesEl.contains(sel.anchorNode)) {
+                    onOutputSelection();
+                }
+            });
+            // ── 左栏（会话列表）：折叠/展开 ──
+            $("btn-collapse-left").onclick = toggleLeftPanel;
+            $("btn-expand-left").onclick = toggleLeftPanel;
+            // ── 右栏：折叠/展开 + 拖拽调宽 ──
+            $("btn-collapse-right").onclick = toggleRightPanel;
+            $("btn-toggle-right").onclick = toggleRightPanel;
+            $("btn-expand-right").onclick = toggleRightPanel;
+            setupRightResize();
             document.querySelectorAll("#right-tabs .tab").forEach((tab) => {
                 tab.onclick = () => {
                     document.querySelectorAll("#right-tabs .tab").forEach((t) => t.classList.remove("active"));
@@ -1315,11 +1632,19 @@
                 } catch (e) { systemNote("创建会话失败: " + (e && e.message)); }
             }
             if (State.currentId) {
-                // 乐观渲染用户消息
+                // 乐观渲染用户消息（同步注册到 State.messages，标题跳转/选区关联可定位）
                 const el = document.createElement("div");
                 el.className = "msg user";
                 el.innerHTML = `<div class="bubble">${esc(text)}</div>`;
                 messagesEl.appendChild(el);
+                const optMsg = {
+                    kind: "user", mid: null, text, el,
+                };
+                State.messages.push(optMsg);
+                State.curUser = optMsg;
+                State.curAssistant = null;
+                State.lastAppend = optMsg;
+                updateTitleFromUserMessage(optMsg);
                 scrollBottom();
                 let cancelled = false;
                 try {

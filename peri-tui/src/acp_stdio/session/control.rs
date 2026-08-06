@@ -16,13 +16,16 @@ pub(crate) async fn handle_list(
     req: ListSessionsRequest,
 ) -> ListSessionsResponse {
     let cwd_filter = req.cwd.as_ref().map(|p| p.to_string_lossy().to_string());
-    let entries =
-        peri_acp::dispatch::list_sessions_as_info(ctx.thread_store.as_ref(), cwd_filter.as_deref())
-            .await
-            .unwrap_or_else(|e| {
-                tracing::warn!(error = %e, "session/list: failed to list threads");
-                Vec::new()
-            });
+    let entries = peri_acp::dispatch::list_sessions_as_info(
+        ctx.thread_store.as_ref(),
+        cwd_filter.as_deref(),
+        false,
+    )
+    .await
+    .unwrap_or_else(|e| {
+        tracing::warn!(error = %e, "session/list: failed to list threads");
+        Vec::new()
+    });
     ListSessionsResponse::new(entries)
 }
 
@@ -87,6 +90,48 @@ pub(crate) async fn handle_delete(
     tracing::info!(session_id = %session_id, "Session deleted from store");
 
     let _ = responder.respond(serde_json::json!({ "deleted": true, "sessionId": session_id }));
+    Ok(Handled::Yes)
+}
+
+/// session/set_hidden 核心逻辑：隐藏/显示会话（持久化 hidden 标记）。
+///
+/// 经 `UntypedMessage` 注册，仅处理 `session/set_hidden`，其余方法透传。
+pub(crate) async fn handle_set_hidden(
+    ctx: &StdioContext,
+    req: UntypedMessage,
+    responder: Responder<serde_json::Value>,
+) -> Result<Handled<(UntypedMessage, Responder<serde_json::Value>)>, Error> {
+    if req.method() != "session/set_hidden" {
+        return Ok(Handled::No {
+            message: (req, responder),
+            retry: false,
+        });
+    }
+
+    let session_id = req
+        .params()
+        .get("sessionId")
+        .and_then(|v| v.as_str())
+        .unwrap_or("")
+        .to_string();
+    let hidden = req.params().get("hidden").and_then(|v| v.as_bool());
+    if session_id.is_empty() {
+        return Err(Error::invalid_request().data("missing sessionId"));
+    }
+    let hidden = hidden.ok_or_else(|| Error::invalid_request().data("missing hidden (bool)"))?;
+
+    let thread_id = peri_agent::thread::ThreadId::from(session_id.clone());
+    ctx.thread_store
+        .set_thread_hidden(&thread_id, hidden)
+        .await
+        .map_err(|e| Error::internal_error().data(format!("Failed to set hidden: {e}")))?;
+    tracing::info!(session_id = %session_id, hidden = %hidden, "session/set_hidden");
+
+    let _ = responder.respond(serde_json::json!({
+        "sessionId": session_id,
+        "hidden": hidden,
+        "ok": true,
+    }));
     Ok(Handled::Yes)
 }
 

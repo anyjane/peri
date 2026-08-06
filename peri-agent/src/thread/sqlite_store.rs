@@ -453,6 +453,38 @@ impl ThreadStore for SqliteThreadStore {
             .collect()
     }
 
+    async fn list_threads_including_hidden(&self) -> Result<Vec<ThreadMeta>> {
+        let rows: Vec<(
+            String,
+            Option<String>,
+            String,
+            String,
+            String,
+            i64,
+            i64,
+            Option<String>,
+            Option<String>,
+            bool,
+            String,
+            Option<String>,
+            Option<String>,
+            String,
+        )> = sqlx::query_as(&format!(
+            "SELECT {THREAD_META_COLUMNS} FROM threads t ORDER BY t.updated_at DESC"
+        ))
+        .fetch_all(&self.pool)
+        .await?;
+
+        rows.into_iter()
+            .map(|row| {
+                meta_from_row(
+                    row.0, row.1, row.2, row.3, row.4, row.5, row.6, row.7, row.8, row.9, row.10,
+                    row.11, row.12, row.13,
+                )
+            })
+            .collect()
+    }
+
     async fn delete_thread(&self, id: &ThreadId) -> Result<()> {
         let mut tx = self.pool.begin().await?;
         sqlx::query("DELETE FROM threads WHERE id = ?1")

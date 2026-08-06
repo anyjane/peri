@@ -229,6 +229,18 @@ pub async fn run_acp_stdio(cwd: String) -> anyhow::Result<()> {
             },
             agent_client_protocol::on_receive_request!(),
         )
+        // ── session/set_hidden (custom extension：会话隐藏/显示) ──
+        .on_receive_request(
+            {
+                let ctx = ctx_clone.clone();
+                async move |req: agent_client_protocol::UntypedMessage,
+                            responder,
+                            _cx: ConnectionTo<Client>| {
+                    session::control::handle_set_hidden(&ctx, req, responder).await
+                }
+            },
+            agent_client_protocol::on_receive_request!(),
+        )
         // ── session/list_files (custom extension) ──
         .on_receive_request(
             {

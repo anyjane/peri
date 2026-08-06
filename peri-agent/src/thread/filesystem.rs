@@ -186,6 +186,21 @@ impl ThreadStore for FilesystemThreadStore {
         Ok(metas)
     }
 
+    async fn list_threads_including_hidden(&self) -> Result<Vec<ThreadMeta>> {
+        let mut metas = self.read_index().await?;
+        metas.sort_by_key(|b| std::cmp::Reverse(b.updated_at));
+        // 计算 content_size（从 messages.jsonl 文件大小）
+        for meta in &mut metas {
+            let msg_path = self.messages_path(&meta.id);
+            if msg_path.exists() {
+                if let Ok(file_meta) = tokio::fs::metadata(&msg_path).await {
+                    meta.content_size = file_meta.len();
+                }
+            }
+        }
+        Ok(metas)
+    }
+
     async fn delete_thread(&self, id: &ThreadId) -> Result<()> {
         let dir = self.thread_dir(id);
         if dir.exists() {

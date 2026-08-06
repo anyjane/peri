@@ -38,6 +38,23 @@ pub trait ThreadStore: Send + Sync {
     /// 列举所有 thread 元数据，按 updated_at 降序（不含 hidden 的子 agent）
     async fn list_threads(&self) -> Result<Vec<ThreadMeta>>;
 
+    /// 列举所有 thread 元数据（含 hidden），按 updated_at 降序。
+    ///
+    /// 默认实现退化为 `list_threads()`（不含 hidden）；SQLite/文件系统实现
+    /// 覆盖以返回全量（供 WebUI 会话隐藏/显示操作与 `session/list` includeHidden 使用）。
+    async fn list_threads_including_hidden(&self) -> Result<Vec<ThreadMeta>> {
+        self.list_threads().await
+    }
+
+    /// 设置 thread 的 hidden 标记（会话隐藏/显示操作）。
+    ///
+    /// 默认实现经 `load_meta` + `update_meta` 持久化，无需各后端单独实现。
+    async fn set_thread_hidden(&self, id: &ThreadId, hidden: bool) -> Result<()> {
+        let mut meta = self.load_meta(id).await?;
+        meta.hidden = hidden;
+        self.update_meta(id, meta).await
+    }
+
     /// 删除指定 thread（包含消息和元数据）
     async fn delete_thread(&self, id: &ThreadId) -> Result<()>;
 

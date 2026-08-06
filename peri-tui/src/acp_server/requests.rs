@@ -388,14 +388,47 @@ pub(crate) async fn handle_request(
 
         "session/list" => {
             let cwd_filter = params.get("cwd").and_then(|v| v.as_str());
+            let include_hidden = params
+                .get("includeHidden")
+                .or_else(|| params.get("include_hidden"))
+                .and_then(|v| v.as_bool())
+                .unwrap_or(false);
 
-            let entries = dispatch::list_sessions_as_info(cfg.thread_store.as_ref(), cwd_filter)
-                .await
-                .map_err(|e| AcpError::new(-32603, format!("Failed to list sessions: {e}")))?;
+            let entries = dispatch::list_sessions_as_info(
+                cfg.thread_store.as_ref(),
+                cwd_filter,
+                include_hidden,
+            )
+            .await
+            .map_err(|e| AcpError::new(-32603, format!("Failed to list sessions: {e}")))?;
 
             let resp = ListSessionsResponse::new(entries);
             serde_json::to_value(resp)
                 .map_err(|e| AcpError::new(-32603, format!("Serialize failed: {e}")))
+        }
+
+        "session/set_hidden" => {
+            let req_session_id = params
+                .get("sessionId")
+                .and_then(|v| v.as_str())
+                .ok_or_else(|| AcpError::new(-32602, "missing sessionId"))?;
+            let hidden = params
+                .get("hidden")
+                .and_then(|v| v.as_bool())
+                .ok_or_else(|| AcpError::new(-32602, "missing hidden (bool)"))?;
+
+            let thread_id = peri_agent::thread::ThreadId::from(req_session_id.to_string());
+            cfg.thread_store
+                .set_thread_hidden(&thread_id, hidden)
+                .await
+                .map_err(|e| AcpError::new(-32603, format!("Failed to set hidden: {e}")))?;
+            tracing::info!(session_id = %req_session_id, hidden = %hidden, "session/set_hidden");
+            serde_json::to_value(serde_json::json!({
+                "sessionId": req_session_id,
+                "hidden": hidden,
+                "ok": true,
+            }))
+            .map_err(|e| AcpError::new(-32603, format!("Serialize failed: {e}")))
         }
 
         "session/list_workspaces" => {
