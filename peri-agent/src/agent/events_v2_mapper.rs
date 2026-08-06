@@ -19,15 +19,17 @@ use crate::agent::events_v2::{ObserveEvent, RenderEvent, StateEvent};
 /// 返回 `Ok(None)` 表示该事件在 v1 中被过滤（如 HitlPending 保留位）。
 pub fn render_event_to_executor(event: RenderEvent) -> Option<ExecutorEvent> {
     match event {
-        RenderEvent::TextChunk { chunk, .. } => {
-            // v2 不携带 message_id（turn_id 不等于 message_id），用 default
-            Some(ExecutorEvent::TextChunk {
-                message_id: Default::default(),
-                chunk,
-                source_agent_id: None,
-            })
-        }
-        RenderEvent::ThinkingChunk { chunk, .. } => Some(ExecutorEvent::AiReasoning {
+        RenderEvent::TextChunk {
+            message_id, chunk, ..
+        } => Some(ExecutorEvent::TextChunk {
+            message_id,
+            chunk,
+            source_agent_id: None,
+        }),
+        RenderEvent::ThinkingChunk {
+            message_id, chunk, ..
+        } => Some(ExecutorEvent::AiReasoning {
+            message_id,
             text: chunk,
             source_agent_id: None,
         }),

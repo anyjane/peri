@@ -479,6 +479,9 @@ fn main() -> Result<()> {
             })
         }
         Some(Commands::Web { host, port, client }) => {
+            // 服务类命令：tracing 输出到控制台 stderr（+ 日志文件）。
+            // 幂等初始化，与内部 stdio 上下文/PTY 的 tracing 初始化互不冲突。
+            let _telemetry = peri_agent::telemetry::init_tracing_console("peri-web");
             if client {
                 // 完整 Web 客户端：ACP over WebSocket + PTY + SPA
                 let rt = build_runtime()?;

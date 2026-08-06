@@ -18,6 +18,7 @@ struct StreamingEventBridge {
     event_bus: std::sync::Arc<crate::agent::events_v2::EventBus>,
     turn_id: crate::session::turn::TurnId,
     agent_id: crate::group::pipeline::AgentId,
+    message_id: MessageId,
 }
 
 impl crate::agent::events::AgentEventHandler for StreamingEventBridge {
@@ -28,17 +29,20 @@ impl crate::agent::events::AgentEventHandler for StreamingEventBridge {
                     .emit_render(crate::agent::events_v2::RenderEvent::TextChunk {
                         turn_id: self.turn_id,
                         agent_id: self.agent_id,
+                        message_id: self.message_id,
                         chunk,
                     });
             }
             crate::agent::events::ExecutorEvent::AiReasoning {
                 text,
                 source_agent_id,
+                ..
             } => {
                 self.event_bus
                     .emit_render(crate::agent::events_v2::RenderEvent::ThinkingChunk {
                         turn_id: self.turn_id,
                         agent_id: self.agent_id,
+                        message_id: self.message_id,
                         chunk: text.clone(),
                     });
                 self.event_bus.emit_observe(
@@ -217,6 +221,7 @@ pub async fn run_reason(input: ReasonInput) -> AgentResult<ReasonOutput> {
         event_bus: std::sync::Arc::clone(&ctx.runtime.event_bus),
         turn_id,
         agent_id,
+        message_id,
     });
     let streaming = Some(StreamingContext {
         event_handler: bridge,

@@ -193,6 +193,19 @@ impl BaseMessage {
         }
     }
 
+    /// 覆写消息 ID（流式场景：chunk 已关联预生成的 message_id，
+    /// 持久化消息必须复用同一 id，保证前端按 messageId 分组/导出
+    /// 在 live 与 replay 之间一致）。
+    pub fn with_id(mut self, id: MessageId) -> Self {
+        match &mut self {
+            Self::Human { id: i, .. }
+            | Self::Ai { id: i, .. }
+            | Self::System { id: i, .. }
+            | Self::Tool { id: i, .. } => *i = id,
+        }
+        self
+    }
+
     /// 获取消息 `MessageContent` 引用
     pub fn message_content(&self) -> &MessageContent {
         match self {

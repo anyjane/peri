@@ -247,6 +247,7 @@ impl AgentModelBridge {
                             return Err(AgentError::Interrupted);
                         }
                         context.event_handler.on_event(ExecutorEvent::AiReasoning {
+                            message_id: context.message_id,
                             text,
                             source_agent_id: None,
                         });
@@ -255,6 +256,14 @@ impl AgentModelBridge {
                 Some(Ok(ModelStreamEvent::ToolCallDelta { .. } | ModelStreamEvent::Usage(_))) => {}
                 Some(Ok(ModelStreamEvent::Completed(response))) => {
                     let mut reasoning = Self::response_reasoning(response, streaming.is_some())?;
+                    if let Some(context) = &streaming {
+                        // 流式 chunk 已全部关联 `context.message_id`；持久化消息必须复用
+                        // 同一 id，否则前端按 messageId 分组/导出在 live 与 replay 间不一致
+                        // （`convert_model_message` 默认生成新 id）。
+                        if let Some(source) = reasoning.source_message.take() {
+                            reasoning.source_message = Some(source.with_id(context.message_id));
+                        }
+                    }
                     reasoning.model = model_name;
                     return Ok(reasoning);
                 }

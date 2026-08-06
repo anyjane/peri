@@ -6,9 +6,9 @@
 //! - **Other variants**: no SessionUpdate output
 
 use agent_client_protocol::schema::v1::{
-    ContentBlock, ContentChunk, Plan, PlanEntry, PlanEntryPriority, PlanEntryStatus, SessionUpdate,
-    TextContent, ToolCall, ToolCallStatus, ToolCallUpdate, ToolCallUpdateFields, ToolKind,
-    UsageUpdate,
+    ContentBlock, ContentChunk, MessageId, Plan, PlanEntry, PlanEntryPriority, PlanEntryStatus,
+    SessionUpdate, TextContent, ToolCall, ToolCallStatus, ToolCallUpdate, ToolCallUpdateFields,
+    ToolKind, UsageUpdate,
 };
 use peri_acp_types::PeriCaps;
 use peri_agent::agent::events::ExecutorEvent;
@@ -52,27 +52,31 @@ pub fn map_event(event: &ExecutorEvent, context_window: u32, caps: &PeriCaps) ->
     match event {
         // ── Category ①: Full SessionUpdate ─────────────────────────────────────────
         ExecutorEvent::TextChunk {
+            message_id,
             chunk,
             source_agent_id,
             ..
         } => {
             vec![MappedEvent::standard_with_src(
-                vec![SessionUpdate::AgentMessageChunk(ContentChunk::new(
-                    ContentBlock::Text(TextContent::new(chunk.clone())),
-                ))],
+                vec![SessionUpdate::AgentMessageChunk(
+                    ContentChunk::new(ContentBlock::Text(TextContent::new(chunk.clone())))
+                        .message_id(MessageId::new(message_id.as_uuid().to_string())),
+                )],
                 source_agent_id.clone(),
             )]
         }
 
         ExecutorEvent::AiReasoning {
+            message_id,
             text,
             source_agent_id,
             ..
         } => {
             vec![MappedEvent::standard_with_src(
-                vec![SessionUpdate::AgentThoughtChunk(ContentChunk::new(
-                    ContentBlock::Text(TextContent::new(text.clone())),
-                ))],
+                vec![SessionUpdate::AgentThoughtChunk(
+                    ContentChunk::new(ContentBlock::Text(TextContent::new(text.clone())))
+                        .message_id(MessageId::new(message_id.as_uuid().to_string())),
+                )],
                 source_agent_id.clone(),
             )]
         }
@@ -192,9 +196,10 @@ pub fn map_event(event: &ExecutorEvent, context_window: u32, caps: &PeriCaps) ->
         ExecutorEvent::MessageAdded(msg) => {
             let text = msg.content();
             vec![MappedEvent {
-                updates: vec![SessionUpdate::UserMessageChunk(ContentChunk::new(
-                    ContentBlock::Text(TextContent::new(text.to_string())),
-                ))],
+                updates: vec![SessionUpdate::UserMessageChunk(
+                    ContentChunk::new(ContentBlock::Text(TextContent::new(text.to_string())))
+                        .message_id(MessageId::new(msg.id().as_uuid().to_string())),
+                )],
                 source_agent_id: None,
             }]
         }

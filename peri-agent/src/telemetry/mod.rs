@@ -30,3 +30,10 @@ pub use subscriber::TracingGuard;
 pub fn init_tracing(service_name: &str) -> TracingGuard {
     subscriber::init_tracing(service_name)
 }
+
+/// 初始化 tracing，输出到日志文件 + 控制台 stderr（服务类命令：`peri web`）。
+///
+/// 幂等：与 [`init_tracing`] 共享同一全局保护，同一进程内只安装一次。
+pub fn init_tracing_console(service_name: &str) -> TracingGuard {
+    subscriber::init_tracing_console(service_name)
+}

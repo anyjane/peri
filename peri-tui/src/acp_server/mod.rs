@@ -60,6 +60,11 @@ pub(crate) struct SessionState {
 // ── Server config ────────────────────────────────────────────────────────────
 
 /// All cross-session configuration needed by the ACP server.
+///
+/// `Clone` 用于 Web 单连接槽位复用（`run_acp_ws` 连接断开后归还配置，
+/// 使浏览器自动重连可恢复）。全部字段为 Arc/Vec/PathBuf 等低成本 Clone，
+/// 无所有权单例；共享状态（provider/mcp_pool/session_manager 等）本身即 Arc。
+#[derive(Clone)]
 pub struct AcpServerConfig {
     pub provider: Arc<parking_lot::RwLock<LlmProvider>>,
     pub peri_config: Arc<parking_lot::RwLock<PeriConfig>>,

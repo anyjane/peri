@@ -10,8 +10,8 @@
 //! Reference: <https://agentclientprotocol.com/protocol/v1/session-setup#loading-a-session>
 
 use agent_client_protocol_schema::v1::{
-    ContentBlock, ContentChunk, SessionId, SessionNotification, SessionUpdate, TextContent,
-    ToolCall, ToolCallId, ToolCallStatus, ToolCallUpdate, ToolCallUpdateFields,
+    ContentBlock, ContentChunk, MessageId, SessionId, SessionNotification, SessionUpdate,
+    TextContent, ToolCall, ToolCallId, ToolCallStatus, ToolCallUpdate, ToolCallUpdateFields,
 };
 use peri_acp_types::PeriCaps;
 use peri_agent::messages::{
@@ -36,9 +36,12 @@ pub async fn replay_session_history(
     caps: &PeriCaps,
 ) -> Result<(), ReplayError> {
     for msg in history.iter().filter(|m| !m.is_system()) {
+        // 每个消息的 chunk 共享同一 messageId（前端按 id 分组/导出）
+        let mid = msg.id().as_uuid().to_string();
         match msg {
             BaseMessage::Human { content, .. } => {
                 let update = SessionUpdate::UserMessageChunk(replay_chunk(
+                    &mid,
                     ContentBlock::Text(TextContent::new(extract_text(content))),
                     caps,
                 ));
@@ -58,6 +61,7 @@ pub async fn replay_session_history(
                 let blocks = match content {
                     PeriMessageContent::Text(s) => {
                         let update = SessionUpdate::AgentMessageChunk(replay_chunk(
+                            &mid,
                             ContentBlock::Text(TextContent::new(s.clone())),
                             caps,
                         ));
@@ -89,6 +93,7 @@ pub async fn replay_session_history(
                     match block {
                         PeriContentBlock::Reasoning { text, .. } => {
                             let update = SessionUpdate::AgentThoughtChunk(replay_chunk(
+                                &mid,
                                 ContentBlock::Text(TextContent::new(text.clone())),
                                 caps,
                             ));
@@ -100,6 +105,7 @@ pub async fn replay_session_history(
                         }
                         PeriContentBlock::Text { text } => {
                             let update = SessionUpdate::AgentMessageChunk(replay_chunk(
+                                &mid,
                                 ContentBlock::Text(TextContent::new(text.clone())),
                                 caps,
                             ));
@@ -170,8 +176,8 @@ pub async fn replay_session_history(
     Ok(())
 }
 
-fn replay_chunk(content: ContentBlock, caps: &PeriCaps) -> ContentChunk {
-    let mut chunk = ContentChunk::new(content);
+fn replay_chunk(mid: &str, content: ContentBlock, caps: &PeriCaps) -> ContentChunk {
+    let mut chunk = ContentChunk::new(content).message_id(MessageId::new(mid));
     if caps.replay {
         let mut meta = serde_json::Map::new();
         meta.insert("periReplay".to_string(), serde_json::Value::Bool(true));

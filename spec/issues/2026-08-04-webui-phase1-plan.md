@@ -103,7 +103,7 @@
 - 实现 `peri-acp::transport::AcpTransport` for `WsAcpTransport`（`peri-tui/src/web/mod.rs`，包一层 axum WebSocket split 的 Sink/Stream）：
   - `recv()`：reader task 把 text 帧解析为 `IncomingMessage`（serde untagged 直接匹配字段，见 `peri-acp/src/transport/types.rs`）推入 unbounded channel
   - `send_request`/`send_notification`/`send_response`：序列化 JSON-RPC → 发 text 帧
-- 生命周期（MVP 单连接假设）：`WebServerState.acp_config: Arc<Mutex<Option<AcpServerConfig>>>`，首次 `/ws/acp` 消费；后续连接返回 busy 提示
+- 生命周期（MVP 单连接假设）：`WebServerState.acp_config: Arc<Mutex<Option<AcpServerConfig>>>`，同一时刻仅一个 `/ws/acp` 连接消费；**连接关闭后归还槽位**（`AcpServerConfig` 已 `#[derive(Clone)]`，`run_acp_ws` 传 clone、结束后 `Some(config)` 写回），前端 3s 自动重连可恢复；并发连接返回 busy 提示
 - 装配：`acp_stdio::build_web_acp_config(cwd)` 复用 stdio 初始化（`StdioContext.peri_config` 已改 `Arc<RwLock<PeriConfig>>` 以便复用；`plugin_hooks` 由 `hook_groups` 拍平；`config_path` 取 `crate::config::config_path`）
 - 通知方向：`run_acp_server` 内部经 transport 下发 `session/update`/`peri/unstable-event`，`WsAcpTransport::send_*` 天然转发到浏览器（E2E 已验证收到 `session/update`）
 
@@ -137,6 +137,28 @@
 ### 4.4 模型选择器与上下文指示（已完成）
 - 模型选择器：消费 `config_options` 的 `model` 选项（options + currentValue）；切换走 `session/set_config_option{configId:"model", value:alias}`（进程内格式：value 为字符串）。
 - 上下文指示：`usage_update` → input/output/cache tokens；`context_window` 选项 → 占用百分比（>70% 黄、>85% 红）。
+
+### 4.5 思考自动展开配置（已完成，2026-08-06）
+- 输入区新增 `#chk-expand-thinking` 复选框（"思考展开"）：控制思考结果 `<details>` 是否默认展开。
+- **默认展开**；前端本地偏好，`localStorage("peri.autoExpandThinking")` 持久化（缺省 = "1" = 展开），无后端/ACP 改动，符合 Phase 1 "纯前端表面工作"。
+- 行为：思考块仅在**创建时**应用当前开关（不覆盖用户后续手动折叠/展开）；开关变化时同步所有已渲染思考块。
+- 覆盖 live streaming 与 `session/load` replay（两者共用 `renderMessage` 创建路径）。
+- **与 Phase 2 的"reasoning 开关"边界**：本项是**显示侧**偏好；生成侧能否关闭 thinking（`ProfileConfig.effort` 改 `Option`）仍属 Phase 2，不在本项范围。
+
+### 4.6 输入补全（已完成，2026-08-06）
+- **`?` 工作区文件名模糊搜索**：输入 `?` 触发；`session/list_files{cwd, max_depth:8}` 拉一次缓存
+  （`State.workspaceFiles`，按 cwd 缓存，cwd 变更自动重拉）；客户端子序列模糊打分
+  （`fuzzyScore`：边界/连续/前缀加分，非子序列剔除），取 Top 10。选中后 **`?query` → `@path`**
+  （`?` 仅 UI 触发符；`@` 是服务端 at_mention 中间件认的引用格式，`?path` 留在消息里只是字面量）。
+- **`/` 命令补全**：`available_commands_update` 事件由"忽略"改为存入 `State.availableCommands`
+  （session/new、load 均下发）；行首 `/` + 无空格时弹命令列表（名称+描述，前缀过滤），选中插入 `/命令名`。
+  注：WebUI 不拦截执行 `/` 命令（TUI 的 parse_submit_request 是客户端行为），插入即按原文发送——命令执行是独立缺口。
+- **`@` 路径补全**：`@` 触发 → `session/list_files{name_filter: 前缀, max_depth:8}`
+  （name_filter 为大小写不敏感的全路径子串匹配），选中插入 `@path`。与 `?` 的区别 = 精确子串 vs 模糊。
+- **交互**：方向键/Tab 切换，Enter/Tab 选中，Esc/点击外部关闭；前缀含空格视为中断；
+  补全弹层锚定输入栏上方（`#completion-popup`，absolute bottom:100%）。
+- **边界**：选中后不重触发（程序赋值不触发 input 事件）；fuzzy 只搜文件不搜目录；
+  后端 list_files 上限 1000 条，max_depth 8。
 
 ## 5. 提交序列（建议）
 

@@ -5,8 +5,9 @@
 //! ACP server（[`crate::acp_server::run_acp_server`]），与 TUI(mpsc)/stdio
 //! 完全同构——所有 handler、session 状态、通知下发零成本复用。
 //!
-//! MVP 约束：单 ACP 连接（`WebServerState.acp_config` 仅首次 `/ws/acp`
-//! 连接消费）；多标签页为远期扩展。
+//! MVP 约束：单 ACP 连接（`WebServerState.acp_config` 每次仅被一个连接消费，
+//! 连接关闭后归还槽位，前端 3s 自动重连可恢复——否则首次连接一旦结束
+//! （刷新/断线）后续连接永远命中 busy）；多标签页为远期扩展。
 
 use std::sync::Arc;
 
@@ -184,8 +185,11 @@ async fn run_acp_ws(socket: WebSocket, state: WebServerState) {
 
     tracing::info!("ACP WebSocket connection established");
     let transport = WsAcpTransport::new(socket);
-    run_acp_server(Arc::new(transport), config).await;
+    run_acp_server(Arc::new(transport), config.clone()).await;
     tracing::info!("ACP WebSocket connection closed");
+    // 归还单连接槽位：连接断开（刷新/断线）后归还配置，前端 3s 自动重连可恢复。
+    // 若不归还，首次连接一旦结束，后续连接永远命中 busy，页面永久“已断开”。
+    *state.acp_config.lock().await = Some(config);
 }
 
 /// 启动 Web 客户端服务（`peri web --client`）。

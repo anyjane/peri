@@ -157,6 +157,11 @@ build
 .tmp
 tmp/
 target
+target_linux
+# 本地 shell 环境配置（可能包含 ANTHROPIC_AUTH_TOKEN 等真实密钥，禁止入库）
+env
+# 抓包调试产物
+*.pcap
 
 .idea/*
 .DS_Store

@@ -16,6 +16,7 @@ fn test_text_chunk_maps() {
     let r = RenderEvent::TextChunk {
         turn_id,
         agent_id,
+        message_id: crate::messages::MessageId::new(),
         chunk: "hello".to_string(),
     };
     let executor_event = render_event_to_executor(r).expect("TextChunk 应映射");
@@ -31,12 +32,14 @@ fn test_thinking_chunk_maps() {
     let r = RenderEvent::ThinkingChunk {
         turn_id,
         agent_id,
+        message_id: crate::messages::MessageId::new(),
         chunk: "thinking".to_string(),
     };
     match render_event_to_executor(r).unwrap() {
         ExecutorEvent::AiReasoning {
             text,
             source_agent_id,
+            ..
         } => {
             assert_eq!(text, "thinking");
             assert!(source_agent_id.is_none());

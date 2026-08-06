@@ -49,6 +49,20 @@ fn test_message_id_generated() {
 }
 
 #[test]
+fn test_with_id_overwrites_message_id() {
+    // 流式场景回归：持久化消息必须复用 streaming chunk 的预生成 id，
+    // 否则前端按 messageId 分组/导出在 live 与 replay 间不一致。
+    let m = BaseMessage::ai("answer");
+    let target = MessageId::new();
+    let m2 = m.clone().with_id(target);
+    assert_eq!(m2.id(), target, "with_id 应覆写 id");
+    assert_ne!(m.id(), target, "原消息 id 不应被修改（不可变构造）");
+    // 序列化后 id 仍一致
+    let restored: BaseMessage = serde_json::from_str(&serde_json::to_string(&m2).unwrap()).unwrap();
+    assert_eq!(restored.id(), target);
+}
+
+#[test]
 fn test_tool_call_id_persistence() {
     // 模拟完整的工具调用流程：
     // 1. AI 消息包含 tool_calls（id=toolu_123）

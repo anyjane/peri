@@ -67,16 +67,18 @@ impl fmt::Display for TurnErrorReason {
 /// critical 通道有界，满时降级丢弃。所有变体强制携带 `turn_id` 和 `agent_id`。
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub enum RenderEvent {
-    /// LLM 输出文本块（流式，可能拆分为多次）
+    /// LLM 输出文本块（流式，可能拆分为多次），携带所属 AI 消息的 message_id
     TextChunk {
         turn_id: TurnId,
         agent_id: AgentId,
+        message_id: crate::messages::MessageId,
         chunk: String,
     },
-    /// LLM 推理/思考过程（thinking/reasoning）
+    /// LLM 推理/思考过程（thinking/reasoning），携带所属 AI 消息的 message_id
     ThinkingChunk {
         turn_id: TurnId,
         agent_id: AgentId,
+        message_id: crate::messages::MessageId,
         chunk: String,
     },
     /// 工具调用开始

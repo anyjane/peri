@@ -101,6 +101,7 @@ async fn test_forwarder_injects_source_agent_id_for_text_chunk() {
     bus.emit_render(RenderEvent::TextChunk {
         turn_id,
         agent_id,
+        message_id: crate::messages::MessageId::new(),
         chunk: "hello".to_string(),
     });
 
@@ -136,6 +137,7 @@ async fn test_forwarder_injects_source_agent_id_for_reasoning_chunk() {
     bus.emit_render(RenderEvent::ThinkingChunk {
         turn_id,
         agent_id,
+        message_id: crate::messages::MessageId::new(),
         chunk: "thinking".to_string(),
     });
 
@@ -146,6 +148,7 @@ async fn test_forwarder_injects_source_agent_id_for_reasoning_chunk() {
         ExecutorEvent::AiReasoning {
             text,
             source_agent_id,
+            ..
         } => {
             assert_eq!(text, "thinking");
             assert_eq!(source_agent_id.as_deref(), Some("child_reasoning"));
@@ -172,6 +175,7 @@ async fn test_forwarder_propagates_all_event_layers() {
     bus.emit_render(RenderEvent::ThinkingChunk {
         turn_id,
         agent_id,
+        message_id: crate::messages::MessageId::new(),
         chunk: "thinking".to_string(),
     });
 
@@ -204,8 +208,11 @@ async fn test_forwarder_propagates_all_event_layers() {
     let has_ai_reasoning = events_snapshot.iter().any(|e| {
         matches!(
             e,
-            ExecutorEvent::AiReasoning { text, source_agent_id }
-                if text == "thinking" && source_agent_id.as_deref() == Some("test_id")
+            ExecutorEvent::AiReasoning {
+                text,
+                source_agent_id,
+                ..
+            } if text == "thinking" && source_agent_id.as_deref() == Some("test_id")
         )
     });
     let has_subagent_started = events_snapshot
@@ -353,6 +360,7 @@ async fn test_forwarder_filters_turn_committed() {
     bus.emit_render(RenderEvent::TextChunk {
         turn_id,
         agent_id,
+        message_id: crate::messages::MessageId::new(),
         chunk: "hello".to_string(),
     });
 
@@ -409,6 +417,7 @@ async fn test_forwarder_biased_consumes_render_before_state_when_both_ready() {
     bus.emit_render(RenderEvent::TextChunk {
         turn_id,
         agent_id,
+        message_id: crate::messages::MessageId::new(),
         chunk: "read".to_string(),
     });
     bus.emit_render(RenderEvent::ToolStarted {

@@ -199,6 +199,7 @@ fn test_stop_reason_wire_format() {
 fn test_ai_reasoning_maps_to_session_update() {
     // AiReasoning → AgentThoughtChunk SessionUpdate
     let event = ExecutorEvent::AiReasoning {
+        message_id: peri_agent::messages::MessageId::new(),
         text: "let me think...".to_string(),
         source_agent_id: None,
     };
@@ -218,6 +219,11 @@ fn test_ai_reasoning_maps_to_session_update() {
                 }
                 other => panic!("预期 Text ContentBlock，实际: {:?}", other),
             }
+            // messageId 必须透传（前端按 id 分组/导出依赖它）
+            assert!(
+                chunk.message_id.is_some(),
+                "AgentThoughtChunk 应携带 messageId"
+            );
         }
         other => panic!("预期 AgentThoughtChunk，实际: {:?}", other),
     }
@@ -228,6 +234,7 @@ fn test_ai_reasoning_with_source_agent_id_forwards_to_notifier() {
     // SubAgent reasoning → 应携带 source_agent_id，使 TUI notifier
     // 的 agent_thought_chunk handler 正确路由到 SubAgentGroup
     let event = ExecutorEvent::AiReasoning {
+        message_id: peri_agent::messages::MessageId::new(),
         text: "subagent thinking...".to_string(),
         source_agent_id: Some("sa-1".to_string()),
     };
@@ -249,9 +256,10 @@ fn test_ai_reasoning_with_source_agent_id_forwards_to_notifier() {
 
 #[test]
 fn test_text_chunk_maps_to_session_update_with_source() {
-    // TextChunk → AgentMessageChunk，携带 source_agent_id
+    // TextChunk → AgentMessageChunk，携带 source_agent_id 与 message_id
+    let mid = MessageId::new();
     let event = ExecutorEvent::TextChunk {
-        message_id: MessageId::new(),
+        message_id: mid,
         chunk: "Hello world".to_string(),
         source_agent_id: Some("sub-agent-1".to_string()),
     };
@@ -264,12 +272,20 @@ fn test_text_chunk_maps_to_session_update_with_source() {
         "应携带 source_agent_id"
     );
     match &mapped[0].updates[0] {
-        SessionUpdate::AgentMessageChunk(chunk) => match &chunk.content {
-            ContentBlock::Text(tc) => {
-                assert_eq!(tc.text, "Hello world");
+        SessionUpdate::AgentMessageChunk(chunk) => {
+            // messageId 必须透传且值一致（前端按 id 分组/导出依赖它）
+            assert_eq!(
+                chunk.message_id.as_ref().map(|m| m.0.as_ref()),
+                Some(mid.as_uuid().to_string().as_str()),
+                "AgentMessageChunk 应携带与事件一致的 messageId"
+            );
+            match &chunk.content {
+                ContentBlock::Text(tc) => {
+                    assert_eq!(tc.text, "Hello world");
+                }
+                other => panic!("预期 Text ContentBlock，实际: {:?}", other),
             }
-            other => panic!("预期 Text ContentBlock，实际: {:?}", other),
-        },
+        }
         other => panic!("预期 AgentMessageChunk，实际: {:?}", other),
     }
 }
@@ -560,8 +576,12 @@ fn test_message_added_produces_user_message_chunk() {
         "MessageAdded 应产生 SessionUpdate"
     );
     match &result[0].updates[0] {
-        SessionUpdate::UserMessageChunk(_chunk) => {
-            // UserMessageChunk 携带 ContentChunk，由 ACP SDK 序列化——不测试内部结构
+        SessionUpdate::UserMessageChunk(chunk) => {
+            // 与 replay 路径一致：live 的合成用户消息也须携带 messageId（前端分组/导出依赖）
+            assert!(
+                chunk.message_id.is_some(),
+                "UserMessageChunk 应携带 messageId"
+            );
         }
         other => panic!("应为 UserMessageChunk，实际: {:?}", other),
     }

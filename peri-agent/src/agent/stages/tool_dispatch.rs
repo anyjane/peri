@@ -127,6 +127,7 @@ pub async fn dispatch_tools(
         ctx.runtime.event_bus.emit_render(RenderEvent::TextChunk {
             turn_id,
             agent_id,
+            message_id: ai_msg_id,
             chunk: reasoning.thought.clone(),
         });
     }

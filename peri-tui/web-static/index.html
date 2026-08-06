@@ -16,7 +16,8 @@
                 font-family: system-ui, sans-serif; font-size: 14px; color: var(--fg);
                 background: var(--bg); overflow: hidden; display: flex; flex-direction: column;
             }
-            #app { display: grid; grid-template-columns: 300px 1fr 380px; flex: 1; min-height: 0; }
+            #app { display: grid; grid-template-columns: 300px 1fr 380px; grid-template-rows: minmax(0, 1fr);
+                   flex: 1; min-height: 0; }
             .panel { background: var(--panel); border-right: 1px solid var(--border); display: flex;
                      flex-direction: column; min-width: 0; min-height: 0; }
             .panel:last-child { border-right: none; }
@@ -28,6 +29,8 @@
             .btn:hover { background: #33334a; }
             .btn.primary { background: #2f4a66; border-color: #4a6a8a; }
             .btn.danger:hover { background: #5c2a2a; border-color: #8a4a4a; }
+            .btn.stop { background: #5c2a2a; border-color: #8a4a4a; }
+            .btn.stop:hover { background: #6d3333; }
             input[type="text"], select, textarea {
                 background: var(--panel2); color: var(--fg); border: 1px solid var(--border);
                 border-radius: 4px; padding: 4px 8px; font-size: 13px; outline: none;
@@ -51,12 +54,12 @@
             .sess .ops button { font-size: 11px; padding: 0 5px; }
 
             /* ── 主区 ── */
-            #main { display: flex; flex-direction: column; min-width: 0; }
+            #main { display: flex; flex-direction: column; min-width: 0; min-height: 0; }
             #main-head { padding: 8px 12px; border-bottom: 1px solid var(--border); display: flex;
-                         align-items: center; gap: 8px; }
+                         align-items: center; gap: 8px; flex-shrink: 0; }
             #main-title { font-weight: 600; flex: 1; overflow: hidden; text-overflow: ellipsis;
                           white-space: nowrap; }
-            #messages { flex: 1; overflow-y: auto; padding: 12px 16px; }
+            #messages { flex: 1; min-height: 0; overflow-y: auto; padding: 12px 16px; }
             .msg { margin-bottom: 12px; max-width: 100%; }
             .msg.user { display: flex; justify-content: flex-end; }
             .msg.user .bubble { background: #2a3550; border-radius: 8px; padding: 8px 12px; max-width: 80%;
@@ -92,12 +95,40 @@
             .md ul, .md ol { padding-left: 20px; margin: 4px 0; }
 
             /* ── 输入区 ── */
-            #input-bar { border-top: 1px solid var(--border); padding: 8px 12px; }
+            #input-bar { position: relative; border-top: 1px solid var(--border); padding: 8px 12px;
+                         flex-shrink: 0; }
             #input-row { display: flex; gap: 8px; align-items: flex-end; }
             #prompt-input { flex: 1; resize: none; min-height: 40px; max-height: 200px; font-family: var(--mono); }
             #input-meta { display: flex; gap: 12px; margin-top: 6px; font-size: 11px; color: var(--dim);
                           align-items: center; }
             #model-select { max-width: 220px; }
+            #input-meta label { display: inline-flex; align-items: center; gap: 4px; cursor: pointer;
+                                user-select: none; }
+            #input-meta input[type="checkbox"] { accent-color: var(--accent); cursor: pointer; }
+
+            /* ── 用户输入排队列表（Agent 忙时 Enter/发送 入队，空闲后按序发送）── */
+            #input-queue { display: none; flex-wrap: wrap; gap: 6px; align-items: center;
+                           padding-bottom: 6px; font-size: 12px; }
+            #input-queue .q-label { color: var(--dim); flex-shrink: 0; }
+            #input-queue .q-item { display: inline-flex; gap: 6px; align-items: center; max-width: 340px;
+                                   padding: 2px 8px; background: var(--panel2); border: 1px solid var(--border);
+                                   border-radius: 4px; cursor: pointer; overflow: hidden; white-space: nowrap; }
+            #input-queue .q-item:hover { border-color: var(--accent); }
+            #input-queue .q-item b { color: var(--dim); font-weight: normal; flex-shrink: 0; }
+            #input-queue .q-clear { font-size: 11px; padding: 1px 6px; cursor: pointer; flex-shrink: 0; }
+
+            /* ── 输入补全弹层（? 模糊搜索 / @ 路径 / / 命令）── */
+            #completion-popup { position: absolute; left: 12px; right: 12px; bottom: 100%;
+                                max-height: 220px; overflow-y: auto; background: var(--panel2);
+                                border: 1px solid var(--border); border-radius: 6px; font-size: 12px;
+                                display: none; z-index: 90; margin-bottom: 4px; }
+            #completion-popup .citem { padding: 4px 10px; cursor: pointer; display: flex; gap: 10px;
+                                       align-items: center; }
+            #completion-popup .citem.active { background: #2f4a66; }
+            #completion-popup .ck { font-family: var(--mono); white-space: nowrap; overflow: hidden;
+                                    text-overflow: ellipsis; }
+            #completion-popup .cd { color: var(--dim); font-size: 11px; overflow: hidden;
+                                    text-overflow: ellipsis; white-space: nowrap; }
 
             /* ── 右栏 ── */
             #right-tabs { display: flex; border-bottom: 1px solid var(--border); }
@@ -167,6 +198,8 @@
                 </div>
                 <div id="messages"></div>
                 <div id="input-bar">
+                    <div id="completion-popup"></div>
+                    <div id="input-queue"></div>
                     <div id="input-row">
                         <textarea id="prompt-input" placeholder="输入消息…（Shift+Enter 换行，Enter 发送）"></textarea>
                         <button class="btn primary" id="btn-send">发送</button>
@@ -176,6 +209,9 @@
                         <span id="ctx-indicator" title="上下文占用">ctx —</span>
                         <span id="cache-indicator" title="缓存命中率">cache —</span>
                         <span id="conn-status"></span>
+                        <label title="自动展开思考结果（默认展开）">
+                            <input type="checkbox" id="chk-expand-thinking" /> 思考展开
+                        </label>
                     </div>
                 </div>
             </div>
@@ -226,7 +262,20 @@
                 const proto = location.protocol === "https:" ? "wss://" : "ws://";
                 this.ws = new WebSocket(proto + location.host + "/ws/acp");
                 this.ws.onopen = () => { setConn("已连接", true); this.onOpen && this.onOpen(); };
-                this.ws.onclose = () => { setConn("已断开", false); setTimeout(() => this.connect(), 3000); };
+                this.ws.onclose = () => {
+                    setConn("已断开", false);
+                    // 拒绝所有在途请求：防止 session/prompt 等 promise 永不 settle，
+                    // 导致 submitPrompt 挂起、停止按钮与输入队列永久卡死（断线楔死）。
+                    this.pending.forEach((p) => p.reject({ code: -32000, message: "连接已断开" }));
+                    this.pending.clear();
+                    // 重置流式分组与运行态：遗留的 curAssistant 属于旧连接，作废。
+                    State.prompting = false;
+                    State.cancelRequested = false;
+                    State.curUser = null; State.curAssistant = null; State.lastAppend = null;
+                    renderPromptState();
+                    renderInputQueue();
+                    setTimeout(() => this.connect(), 3000);
+                };
                 this.ws.onerror = () => { setConn("连接错误", false); };
                 this.ws.onmessage = (ev) => {
                     let msg; try { msg = JSON.parse(ev.data); } catch { return; }
@@ -265,6 +314,7 @@
                     else reject({ code: -32000, message: "not connected" });
                 });
             },
+            connected() { return !!(this.ws && this.ws.readyState === 1); },
             on(method, fn) {
                 if (!this.notifHandlers[method]) this.notifHandlers[method] = [];
                 this.notifHandlers[method].push(fn);
@@ -318,6 +368,25 @@
         function fmtNum(n) { return n === undefined || n === null ? "—" : Number(n).toLocaleString(); }
 
         // ═══════════════ 状态 ═══════════════
+        // 内置斜杠命令兜底：与服务端 build_available_commands() 的内置列表保持一致。
+        // available_commands_update 通知只在 session/new 或 session/load 后由服务端推送，
+        // 而新建页面在创建/加载会话前可能已输入 `/` —— 用内置列表兜底保证弹窗有内容；
+        // 服务端列表（内置 + skills）到达时整体替换。
+        const BUILTIN_COMMANDS = [
+            { name: "help", description: "Show available commands and their descriptions" },
+            { name: "clear", description: "Clear the current conversation" },
+            { name: "compact", description: "Compress the conversation history to save context" },
+            { name: "context", description: "Display context usage / token statistics" },
+            { name: "cost", description: "Show token usage and estimated cost" },
+            { name: "mode", description: "Switch the current permission mode" },
+            { name: "effort", description: "Configure LLM reasoning/thinking effort" },
+            { name: "loop", description: "Control agent iteration loop" },
+            { name: "history", description: "View and resume previous conversations" },
+            { name: "agents", description: "Manage sub-agent definitions" },
+            { name: "rename", description: "Rename the current session" },
+            { name: "lang", description: "Switch display language / locale" },
+            { name: "exit", description: "Exit the application" },
+        ];
         const State = {
             sessions: [],          // session/list 全量
             workspaces: [],        // list_workspaces
@@ -327,8 +396,22 @@
             messages: [],          // 当前线程消息（{kind, ...}）
             msgEls: new Map(),     // messageId -> DOM
             toolCards: new Map(),  // tool_call_id -> DOM
-            tokens: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
+            curUser: null,         // 流式分组：当前累积中的 user 消息
+            curAssistant: null,    // 流式分组：当前累积中的 assistant 消息（text + thought）
+            lastAppend: null,      // 最近一次追加的元素/消息，用于判断 chunk 连续性
+            tokens: { used: 0, input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
             replaying: false,
+            // 显示偏好（前端本地）：思考结果是否自动展开，默认展开（localStorage 持久化）
+            autoExpandThinking: localStorage.getItem("peri.autoExpandThinking") !== "0",
+            // 输入补全
+            completion: null,           // { kind, start, prefixLen, items, index }
+            availableCommands: BUILTIN_COMMANDS.map((c) => ({ ...c })),  // 兜底内置；通知到达时替换
+            workspaceFiles: [],         // ? 模糊搜索的缓存文件列表
+            workspaceFilesCwd: null,    // 缓存对应的 cwd（cwd 变更时重拉）
+            // 用户输入队列：Agent 处理中时新提交入队，空闲后按序发送
+            prompting: false,           // 当前是否有一条 prompt 在途
+            inputQueue: [],             // 排队待发送的输入（按入队顺序）
+            cancelRequested: false,     // 已发送 session/cancel（Esc / Ctrl+C / 停止按钮），幂等防重发
         };
 
         // ═══════════════ 会话侧栏 ═══════════════
@@ -419,7 +502,13 @@
         async function loadSession(sid, cwd) {
             State.currentId = sid;
             State.currentCwd = cwd || ".";
-            State.tokens = { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 };
+            State.tokens = { used: 0, input: 0, output: 0, cacheRead: 0, cacheWrite: 0 };
+            // 切换会话：丢弃遗留的排队输入（属于上一会话）
+            State.inputQueue = [];
+            State.prompting = false;
+            State.cancelRequested = false;
+            renderPromptState();
+            renderInputQueue();
             updateTokenBar();
             clearMessages();
             try {
@@ -480,14 +569,15 @@
             for (const u of buf) {
                 const kind = u.sessionUpdate;
                 const text = (u.content && u.content.text) || "";
+                const mid = chunkMid(u);
                 if (kind === "user_message_chunk" || kind === "agent_message_chunk") {
                     const role = kind === "user_message_chunk" ? "user" : "assistant";
-                    let m = byMid.get(u.message_id);
-                    if (!m) { m = { role, content: "", mid: u.message_id }; byMid.set(u.message_id, m); messages.push(m); }
+                    let m = byMid.get(mid);
+                    if (!m) { m = { role, content: "", thinking: "", mid }; byMid.set(mid, m); messages.push(m); }
                     m.content += text;
                 } else if (kind === "agent_thought_chunk") {
-                    let m = byMid.get(u.message_id);
-                    if (!m) { m = { role: "assistant", content: "", thinking: "", mid: u.message_id }; byMid.set(u.message_id, m); messages.push(m); }
+                    let m = byMid.get(mid);
+                    if (!m) { m = { role: "assistant", content: "", thinking: "", mid }; byMid.set(mid, m); messages.push(m); }
                     m.thinking = (m.thinking || "") + text;
                 } else if (kind === "tool_call") {
                     const m = { role: "assistant", tool: { name: u.title || "", input: u.raw_input, output: null, status: u.status } };
@@ -535,6 +625,7 @@
 
         function clearMessages() {
             State.messages = []; State.msgEls.clear(); State.toolCards.clear();
+            State.curUser = null; State.curAssistant = null; State.lastAppend = null;
             messagesEl.innerHTML = "";
         }
 
@@ -545,52 +636,103 @@
             messagesEl.appendChild(el);
         }
 
+        // chunk 所属消息 id：协议载荷为 camelCase `messageId`，兼容旧 snake_case。
+        function chunkMid(u) {
+            return u.messageId || u.message_id || null;
+        }
+
+        // 新建消息骨架并挂到消息流；返回消息对象。
+        //
+        // 服务端已透传 `messageId`（ContentChunk.message_id，live 与 replay 均有），
+        // 流式分组以 id 精确合并同一消息的 text/thought chunk；id 缺失时兜底用
+        // "当前消息指针 + chunk 连续性"判断。用户消息与工具调用是消息边界。
+        function makeMessage(kind, mid) {
+            const msg = { kind, mid: mid || null, text: "", thought: "", el: null,
+                          bubbleEl: null, thinkingEl: null, thinkingSummary: null, thinkingPre: null };
+            msg.el = document.createElement("div");
+            msg.el.className = "msg " + (kind === "user" ? "user" : "assistant");
+            messagesEl.appendChild(msg.el);
+            State.messages.push(msg);
+            return msg;
+        }
+
         // 文本 chunk：user / assistant
         function onTextChunk(role, u) {
-            const mid = u.message_id;
             const text = (u.content && u.content.text) || "";
-            let msg = State.messages.find((m) => m.kind === role && m.mid === mid);
-            if (!msg) {
-                msg = { kind: role, mid: mid || null, text: "", thought: "", el: null };
-                State.messages.push(msg);
-                msg.el = document.createElement("div");
-                msg.el.className = "msg " + (role === "user" ? "user" : "assistant");
-                messagesEl.appendChild(msg.el);
+            const mid = chunkMid(u);
+            if (role === "user") {
+                // 用户消息 = 新一轮边界：assistant 流指针重置；同 id 的 user chunk 合并
+                State.curAssistant = null;
+                const sameUser = State.curUser &&
+                    (mid ? State.curUser.mid === mid : State.lastAppend === State.curUser);
+                if (!sameUser) {
+                    State.curUser = makeMessage("user", mid);
+                }
+                State.curUser.text += text;
+                renderMessage(State.curUser);
+                State.lastAppend = State.curUser;
+                scrollBottom();
+                return;
             }
-            msg.text += text;
-            renderMessage(msg);
+            const sameAssistant = State.curAssistant &&
+                (mid ? State.curAssistant.mid === mid : State.lastAppend === State.curAssistant);
+            if (!sameAssistant) {
+                State.curAssistant = makeMessage("assistant", mid);
+            }
+            State.curAssistant.text += text;
+            renderMessage(State.curAssistant);
+            State.lastAppend = State.curAssistant;
             scrollBottom();
         }
 
-        // 统一渲染一条消息（保留思考折叠块）
+        // 增量渲染一条消息：思考折叠块与正文元素只创建一次，后续仅更新文本内容，
+        // 避免每个 chunk 重建 innerHTML（重建会重置折叠状态并造成整行闪动）。
         function renderMessage(msg) {
             if (msg.kind === "user") {
-                msg.el.innerHTML = `<div class="bubble">${esc(msg.text)}</div>`;
-            } else {
-                let html = "";
-                if (msg.thought) {
-                    html += `<details class="thinking"><summary>思考 (${msg.thought.length} 字)</summary>` +
-                            `<pre>${esc(msg.thought)}</pre></details>`;
+                if (!msg.bubbleEl) {
+                    msg.bubbleEl = document.createElement("div");
+                    msg.bubbleEl.className = "bubble";
+                    msg.el.appendChild(msg.bubbleEl);
                 }
-                html += `<div class="bubble md">${md(msg.text)}</div>`;
-                msg.el.innerHTML = html;
+                msg.bubbleEl.textContent = msg.text;
+                return;
             }
+            if (msg.thought) {
+                if (!msg.thinkingEl) {
+                    const details = document.createElement("details");
+                    details.className = "thinking";
+                    // 自动展开思考：仅在创建时应用，不覆盖用户后续手动折叠/展开
+                    if (State.autoExpandThinking) details.open = true;
+                    msg.thinkingSummary = document.createElement("summary");
+                    msg.thinkingPre = document.createElement("pre");
+                    details.appendChild(msg.thinkingSummary);
+                    details.appendChild(msg.thinkingPre);
+                    msg.el.appendChild(details);
+                    msg.thinkingEl = details;
+                }
+                msg.thinkingSummary.textContent = `思考 (${msg.thought.length} 字)`;
+                msg.thinkingPre.textContent = msg.thought;
+            }
+            if (!msg.bubbleEl) {
+                msg.bubbleEl = document.createElement("div");
+                msg.bubbleEl.className = "bubble md";
+                msg.el.appendChild(msg.bubbleEl);
+            }
+            msg.bubbleEl.innerHTML = md(msg.text);
         }
 
-        // 思考 chunk：折叠块附加到当前 assistant 消息
+        // 思考 chunk：累积进当前 assistant 消息（思考先于正文到达）
         function onThoughtChunk(u) {
-            const mid = u.message_id;
             const text = (u.content && u.content.text) || "";
-            let msg = State.messages.find((m) => m.kind === "assistant" && m.mid === mid);
-            if (!msg) {
-                msg = { kind: "assistant", mid: mid || null, text: "", thought: "", el: null };
-                State.messages.push(msg);
-                msg.el = document.createElement("div");
-                msg.el.className = "msg assistant";
-                messagesEl.appendChild(msg.el);
+            const mid = chunkMid(u);
+            const same = State.curAssistant &&
+                (mid ? State.curAssistant.mid === mid : State.lastAppend === State.curAssistant);
+            if (!same) {
+                State.curAssistant = makeMessage("assistant", mid);
             }
-            msg.thought = (msg.thought || "") + text;
-            renderMessage(msg);
+            State.curAssistant.thought += text;
+            renderMessage(State.curAssistant);
+            State.lastAppend = State.curAssistant;
         }
 
         // 工具调用
@@ -611,6 +753,7 @@
                 </div>`;
             messagesEl.appendChild(card);
             State.toolCards.set(id, card);
+            State.lastAppend = card;   // 工具调用是消息边界：后续 assistant chunk 开新消息
             scrollBottom();
         }
 
@@ -639,10 +782,18 @@
         }
 
         function onUsageUpdate(u) {
-            if (u.input_tokens !== undefined) State.tokens.input = u.input_tokens;
-            if (u.output_tokens !== undefined) State.tokens.output = u.output_tokens;
-            if (u.cache_read_tokens !== undefined) State.tokens.cacheRead = u.cache_read_tokens;
-            if (u.cache_creation_tokens !== undefined) State.tokens.cacheWrite = u.cache_creation_tokens;
+            // UsageUpdate 按 ACP schema 序列化为 camelCase：顶层 used/size，
+            // token 明细在 _meta（ACP SDK #[serde(rename = "_meta")]，键为
+            // inputTokens/outputTokens/cacheReadTokens/cacheCreationTokens）。
+            // 顶层 snake_case 仅为兼容旧格式的 fallback。
+            const meta = u._meta || u.meta || {};
+            const num = (v, d) => (v === undefined || v === null ? d : Number(v));
+            State.tokens.input = num(u.input_tokens, num(meta.inputTokens, State.tokens.input));
+            State.tokens.output = num(u.output_tokens, num(meta.outputTokens, State.tokens.output));
+            State.tokens.cacheRead = num(u.cache_read_tokens, num(meta.cacheReadTokens, State.tokens.cacheRead));
+            State.tokens.cacheWrite = num(u.cache_creation_tokens, num(meta.cacheCreationTokens, State.tokens.cacheWrite));
+            if (u.used !== undefined) State.tokens.used = Number(u.used);
+            if (u.size !== undefined) State.contextWindow = Number(u.size) || State.contextWindow;
             updateTokenBar();
         }
 
@@ -651,7 +802,7 @@
             $("sb-tokens").textContent =
                 `in ${fmtNum(t.input)} / out ${fmtNum(t.output)} / cache-r ${fmtNum(t.cacheRead)}`;
             const windowSize = State.contextWindow || 200000;
-            const used = t.input || 0;
+            const used = t.used || t.input || 0;
             const pct = windowSize ? Math.round((used / windowSize) * 100) : 0;
             $("ctx-indicator").textContent = `ctx ${fmtNum(used)}/${fmtNum(windowSize)} (${pct}%)`;
             $("ctx-indicator").style.color = pct > 85 ? "var(--err)" : pct > 70 ? "var(--warn)" : "";
@@ -798,7 +949,7 @@
         function renderContextPane() {
             const t = State.tokens;
             const windowSize = State.contextWindow || 200000;
-            const used = t.input || 0;
+            const used = t.used || t.input || 0;
             const pct = windowSize ? Math.round((used / windowSize) * 100) : 0;
             $("context-pane").innerHTML =
                 `<div class="kv"><span class="k">上下文占用</span><span>${pct}%</span></div>
@@ -807,6 +958,144 @@
                  <div class="kv"><span class="k">输出 tokens</span><span>${fmtNum(t.output)}</span></div>
                  <div class="kv"><span class="k">缓存读</span><span>${fmtNum(t.cacheRead)}</span></div>
                  <div class="kv"><span class="k">缓存写</span><span>${fmtNum(t.cacheWrite)}</span></div>`;
+        }
+
+        // ═══════════════ 输入补全（? 模糊 / @ 路径 / 行首 / 命令）═══════════════
+        // 子序列模糊匹配：query 是 text 的子序列时返回分数（越高越靠前），否则 null。
+        function fuzzyScore(query, text) {
+            const q = String(query).toLowerCase();
+            const t = String(text).toLowerCase();
+            if (!q) return 1;
+            let qi = 0, score = 0, streak = 0, start = -1;
+            for (let i = 0; i < t.length && qi < q.length; i++) {
+                if (t[i] === q[qi]) {
+                    if (start < 0) start = i;
+                    const boundary = i === 0 || "/_-.".includes(t[i - 1]);
+                    streak += 1;
+                    score += 4 + (streak > 1 ? 2 : 0) + (boundary ? 3 : 0);
+                    qi += 1;
+                } else {
+                    streak = 0;
+                }
+            }
+            if (qi < q.length) return null;
+            if (start === 0) score += 2;
+            return score;
+        }
+
+        // 检测光标前是否处于补全语境：最近触发符 ? / @，或行首 / 命令。
+        // 返回 { kind, start, prefix } 或 null。前缀含空格视为中断。
+        function detectTrigger(value, caret) {
+            const before = value.slice(0, caret);
+            const lineStart = before.lastIndexOf("\n") + 1;
+            const line = before.slice(lineStart);
+            let trig = null;
+            const qi = before.lastIndexOf("?");
+            const ai = before.lastIndexOf("@");
+            if (qi > -1 && qi >= ai) trig = { kind: "fuzzy", start: qi, prefix: before.slice(qi + 1) };
+            else if (ai > -1) trig = { kind: "at", start: ai, prefix: before.slice(ai + 1) };
+            if (line.startsWith("/") && !/\s/.test(line)) {
+                const slash = { kind: "slash", start: lineStart, prefix: line.slice(1) };
+                if (!trig || trig.start < lineStart) trig = slash;
+            }
+            if (trig && /\s/.test(trig.prefix)) return null;
+            return trig;
+        }
+
+        // 拉取（并缓存）当前 cwd 的文件列表，供 ? 模糊搜索使用。
+        async function loadWorkspaceFiles() {
+            if (State.workspaceFilesCwd === State.currentCwd) return;
+            try {
+                const res = await Acp.rpc("session/list_files",
+                    { cwd: State.currentCwd, max_depth: 8 }, "list_files");
+                State.workspaceFiles = (res.entries || [])
+                    .filter((e) => !e.is_dir).map((e) => e.path);
+            } catch {
+                State.workspaceFiles = [];
+            }
+            State.workspaceFilesCwd = State.currentCwd;
+        }
+
+        async function updateCompletion(value, caret) {
+            const trig = detectTrigger(value, caret);
+            if (!trig) { closeCompletion(); return; }
+            if (trig.kind === "slash") {
+                const q = trig.prefix.toLowerCase();
+                const items = State.availableCommands
+                    .filter((c) => !q || c.name.toLowerCase().startsWith(q))
+                    .map((c) => ({ label: "/" + c.name, desc: c.description || "", insert: "/" + c.name }));
+                if (!items.length) { closeCompletion(); return; }
+                openCompletion("slash", trig, items);
+            } else if (trig.kind === "fuzzy") {
+                await loadWorkspaceFiles();
+                const scored = State.workspaceFiles
+                    .map((p) => { const s = fuzzyScore(trig.prefix, p); return s === null ? null : { p, s }; })
+                    .filter(Boolean)
+                    .sort((a, b) => b.s - a.s || a.p.length - b.p.length)
+                    .slice(0, 10);
+                if (!scored.length) { closeCompletion(); return; }
+                openCompletion("fuzzy", trig,
+                    scored.map((x) => ({ label: x.p, insert: "@" + x.p })));
+            } else {
+                let entries = [];
+                try {
+                    const res = await Acp.rpc("session/list_files",
+                        { cwd: State.currentCwd, name_filter: trig.prefix, max_depth: 8 }, "list_files");
+                    entries = (res.entries || []).filter((e) => !e.is_dir).slice(0, 10);
+                } catch { entries = []; }
+                if (!entries.length) { closeCompletion(); return; }
+                openCompletion("at", trig,
+                    entries.map((e) => ({ label: e.path, insert: "@" + e.path })));
+            }
+        }
+
+        function openCompletion(kind, trig, items) {
+            State.completion = { kind, start: trig.start, prefixLen: trig.prefix.length, items, index: 0 };
+            renderCompletion();
+        }
+
+        function renderCompletion() {
+            const popup = $("completion-popup");
+            const c = State.completion;
+            if (!c) { popup.style.display = "none"; return; }
+            popup.innerHTML = c.items.map((it, i) =>
+                `<div class="citem ${i === c.index ? "active" : ""}" data-i="${i}">
+                    <span class="ck">${esc(it.label)}</span>
+                    ${it.desc ? `<span class="cd">${esc(it.desc)}</span>` : ""}
+                </div>`).join("");
+            popup.style.display = "block";
+            popup.querySelectorAll(".citem").forEach((el) => {
+                el.onclick = () => acceptCompletion(parseInt(el.dataset.i, 10));
+            });
+            const active = popup.querySelector(".citem.active");
+            if (active) {
+                const top = active.offsetTop - popup.scrollTop;
+                if (top < 0) popup.scrollTop += top;
+                else if (top + active.offsetHeight > popup.clientHeight) {
+                    popup.scrollTop += top + active.offsetHeight - popup.clientHeight;
+                }
+            }
+        }
+
+        // 选中项替换 [start, trigger+prefix) 为 insert（?query → @path）。
+        function acceptCompletion(i) {
+            const c = State.completion;
+            if (!c) return;
+            const item = c.items[i] || c.items[0];
+            if (!item) return;
+            const input = $("prompt-input");
+            const value = input.value;
+            const end = c.start + 1 + c.prefixLen; // 触发符(1) + 已输入前缀
+            input.value = value.slice(0, c.start) + item.insert + value.slice(end);
+            const newCaret = c.start + item.insert.length;
+            input.setSelectionRange(newCaret, newCaret);
+            closeCompletion();
+            input.focus();
+        }
+
+        function closeCompletion() {
+            State.completion = null;
+            $("completion-popup").style.display = "none";
         }
 
         // ═══════════════ 通知接线 ═══════════════
@@ -822,7 +1111,11 @@
                 case "usage_update": onUsageUpdate(u); break;
                 case "config_option_update": onConfigOptions(u.configOptions); break;
                 case "session_info_update": refreshSessions(); break;
-                case "available_commands_update": break;
+                case "available_commands_update":
+                    State.availableCommands = (u.availableCommands || []).map((c) => ({
+                        name: c.name || "", description: c.description || "",
+                    }));
+                    break;
                 default:
                     if (u.sessionUpdate) console.debug("unhandled sessionUpdate:", kind);
             }
@@ -852,9 +1145,75 @@
             $("btn-copy-ref").onclick = copyReference;
             $("btn-close-editor").onclick = () => showEditor(false);
             $("model-select").onchange = (e) => switchModel(e.target.value);
-            $("btn-send").onclick = sendPrompt;
+            const chkExpand = $("chk-expand-thinking");
+            chkExpand.checked = State.autoExpandThinking;
+            chkExpand.onchange = () => {
+                State.autoExpandThinking = chkExpand.checked;
+                localStorage.setItem("peri.autoExpandThinking", chkExpand.checked ? "1" : "0");
+                // 开关变化时同步所有已渲染的思考块；此后用户仍可单独手动折叠/展开
+                document.querySelectorAll("#messages .msg .thinking").forEach((d) => {
+                    d.open = State.autoExpandThinking;
+                });
+            };
+            $("btn-send").onclick = () => {
+                if (State.prompting) sendCancel();
+                else sendPrompt();
+            };
             $("prompt-input").addEventListener("keydown", (e) => {
+                if (State.completion) {
+                    const c = State.completion;
+                    if (e.key === "ArrowDown") {
+                        e.preventDefault();
+                        c.index = (c.index + 1) % c.items.length;
+                        renderCompletion();
+                        return;
+                    }
+                    if (e.key === "ArrowUp") {
+                        e.preventDefault();
+                        c.index = (c.index - 1 + c.items.length) % c.items.length;
+                        renderCompletion();
+                        return;
+                    }
+                    if (e.key === "Tab") { e.preventDefault(); acceptCompletion(c.index); return; }
+                    if (e.key === "Enter" && !e.shiftKey) { e.preventDefault(); acceptCompletion(c.index); return; }
+                    if (e.key === "Escape") {
+                        e.preventDefault();
+                        e.stopPropagation(); // 只关闭补全，避免触发文档级 Esc 停止逻辑
+                        closeCompletion();
+                        return;
+                    }
+                }
                 if (e.key === "Enter" && !e.shiftKey) { e.preventDefault(); sendPrompt(); }
+            });
+            // 文档级 Esc / Ctrl+C：与 TUI 一致的中断语义。
+            // Esc = 停止当前任务（先关闭补全弹窗）；空闲时 Esc 取消输入焦点。
+            // Ctrl+C = 任务运行中且未选中文本时停止（不劫持浏览器复制）；
+            // 空闲时保留浏览器默认复制行为。TUI 的“双击 Ctrl+C 退出”不适用——
+            // Web 客户端不能关掉共享的服务端进程。
+            document.addEventListener("keydown", (e) => {
+                if (e.key === "Escape") {
+                    if (State.completion) { closeCompletion(); return; }
+                    if (State.prompting) { e.preventDefault(); sendCancel(); }
+                    else if (document.activeElement === $("prompt-input")) $("prompt-input").blur();
+                    return;
+                }
+                if ((e.ctrlKey || e.metaKey) && (e.key === "c" || e.key === "C")) {
+                    if (State.prompting && !hasTextSelection(e.target)) {
+                        e.preventDefault();
+                        sendCancel();
+                    }
+                    return;
+                }
+            });
+            // 输入变化 → 重算补全（? 模糊 / @ 路径 / 行首 / 命令）
+            $("prompt-input").addEventListener("input", () => {
+                const input = $("prompt-input");
+                updateCompletion(input.value, input.selectionStart ?? input.value.length);
+            });
+            // 点击弹层外任意处关闭补全
+            document.addEventListener("click", (e) => {
+                if (State.completion && !e.target.closest("#completion-popup") &&
+                    !e.target.closest("#prompt-input")) closeCompletion();
             });
             $("btn-rename").onclick = () => State.currentId && renameSession(State.currentId);
             $("btn-export").onclick = () => State.currentId && exportSession(State.currentId);
@@ -871,26 +1230,132 @@
             });
         }
 
-        async function sendPrompt() {
+        // 判断当前是否有文本选中（文档级选区 + textarea/input 内选区）
+        function hasTextSelection(target) {
+            if (window.getSelection && window.getSelection().toString()) return true;
+            if (target && target.selectionStart !== undefined) {
+                return target.selectionStart !== target.selectionEnd;
+            }
+            return false;
+        }
+
+        // 发送/停止按钮与输入区状态随 prompting 切换（Ctrl+C / Esc 入口的可视化）
+        function renderPromptState() {
+            const btn = $("btn-send");
+            const input = $("prompt-input");
+            if (State.prompting) {
+                btn.textContent = "■ 停止";
+                btn.classList.add("stop");
+                btn.title = "停止当前任务（Esc / Ctrl+C）";
+                input.placeholder = "Agent 处理中…（Esc 停止）";
+            } else {
+                btn.textContent = "发送";
+                btn.classList.remove("stop");
+                btn.title = "发送消息";
+                input.placeholder = "输入消息…（Shift+Enter 换行，Enter 发送）";
+            }
+        }
+
+        // 发送 session/cancel 通知（ACP 通知，无响应）——与 TUI Ctrl+C 中断语义一致。
+        // 幂等：重复按 Esc / Ctrl+C / 停止按钮不会重复发送。
+        function sendCancel() {
+            if (!State.prompting || State.cancelRequested) return;
+            State.cancelRequested = true;
+            if (State.currentId) {
+                Acp.sendJson({ method: "session/cancel", params: { sessionId: State.currentId } });
+            }
+            toast("已请求停止…");
+        }
+
+        function sendPrompt() {
             const input = $("prompt-input");
             const text = input.value.trim();
             if (!text) return;
+            closeCompletion();
             input.value = "";
-            if (!State.currentId) {
-                // 无会话：自动创建（默认工作区）
-                await newSession();
+            if (State.prompting) {
+                // Agent 忙：入队等待，空闲后按序发送（参照 TUI loading 时缓冲输入）
+                State.inputQueue.push(text);
+                renderInputQueue();
+                return;
             }
-            // 乐观渲染用户消息
-            const el = document.createElement("div");
-            el.className = "msg user";
-            el.innerHTML = `<div class="bubble">${esc(text)}</div>`;
-            messagesEl.appendChild(el);
-            scrollBottom();
-            try {
-                await Acp.rpc("session/prompt",
-                    { sessionId: State.currentId, message: { content: text }, attachments: [] },
-                    "prompt");
-            } catch (e) { systemNote("发送失败: " + (e && e.message)); }
+            submitPrompt(text);
+        }
+
+        // 渲染排队列表（隐藏 / 标签 + 可移除的条目 + 清空）
+        function renderInputQueue() {
+            const q = $("input-queue");
+            const n = State.inputQueue.length;
+            if (!n) { q.style.display = "none"; q.innerHTML = ""; return; }
+            q.style.display = "flex";
+            q.innerHTML =
+                `<span class="q-label">${State.prompting ? "Agent 处理中，以下输入已排队（点击条目可移除）" : "待发送"}</span>` +
+                State.inputQueue.map((t, i) =>
+                    `<span class="q-item" data-i="${i}" title="点击移除">${esc(t.length > 40 ? t.slice(0, 40) + "…" : t)}<b>×</b></span>`).join("") +
+                `<button class="q-clear" title="清空队列">清空</button>`;
+            q.querySelectorAll(".q-item").forEach((el) => {
+                el.onclick = (e) => {
+                    e.stopPropagation();
+                    State.inputQueue.splice(parseInt(el.dataset.i, 10), 1);
+                    renderInputQueue();
+                };
+            });
+            q.querySelector(".q-clear").onclick = () => { State.inputQueue = []; renderInputQueue(); };
+        }
+
+        async function submitPrompt(text) {
+            State.prompting = true;
+            State.cancelRequested = false;
+            renderPromptState();
+            renderInputQueue();
+            if (!State.currentId) {
+                try {
+                    // 无会话：自动创建（默认工作区）
+                    await newSession();
+                } catch (e) { systemNote("创建会话失败: " + (e && e.message)); }
+            }
+            if (State.currentId) {
+                // 乐观渲染用户消息
+                const el = document.createElement("div");
+                el.className = "msg user";
+                el.innerHTML = `<div class="bubble">${esc(text)}</div>`;
+                messagesEl.appendChild(el);
+                scrollBottom();
+                let cancelled = false;
+                try {
+                    const res = await Acp.rpc("session/prompt",
+                        { sessionId: State.currentId, message: { content: text }, attachments: [] },
+                        "prompt");
+                    cancelled = State.cancelRequested || (res && res.stopReason === "cancelled");
+                } catch (e) {
+                    systemNote("发送失败: " + (e && e.message));
+                    // 连接断开：保留排队输入待重连后重发，避免随失败消息一起被清空。
+                    // （onclose 已重置 prompting；此处直接收尾本轮。）
+                    if (!Acp.connected()) {
+                        State.prompting = false;
+                        renderPromptState();
+                        renderInputQueue();
+                        return;
+                    }
+                }
+                if (cancelled) {
+                    // 用户已停止：清空排队输入，不再自动发送下一条
+                    systemNote("已停止");
+                    State.cancelRequested = false;
+                    State.inputQueue = [];
+                }
+            }
+            // 本轮结束（成功/失败/已取消均视为空闲）：
+            // 已取消则不自动续发队列，否则按序发送下一条
+            if (State.cancelRequested) {
+                State.cancelRequested = false;
+            } else {
+                const next = State.inputQueue.shift();
+                if (next !== undefined) { submitPrompt(next); return; }
+            }
+            State.prompting = false;
+            renderPromptState();
+            renderInputQueue();
         }
 
         async function boot() {
@@ -903,6 +1368,11 @@
             Acp.onOpen = async () => {
                 await refreshSessions().catch(() => {});
                 await refreshFileTree().catch(() => {});
+                // 重连后的会话连续性：服务端 session map 是 per-connection（断线即清空），
+                // 若此前有活跃会话则重新 session/load 以恢复消息视图。
+                if (State.currentId) {
+                    await loadSession(State.currentId, State.currentCwd).catch(() => {});
+                }
             };
             Acp.connect();
         }
