@@ -94,7 +94,41 @@ pub struct AcpServerConfig {
 
 // ── Main server loop ────────────────────────────────────────────────────────
 
-type SharedSessions = Arc<tokio::sync::Mutex<HashMap<String, SessionState>>>;
+pub(crate) type SharedSessions = Arc<tokio::sync::Mutex<HashMap<String, SessionState>>>;
+pub(crate) type SharedPromptLocks =
+    Arc<tokio::sync::Mutex<HashMap<String, Arc<tokio::sync::Mutex<()>>>>>;
+
+/// 进程级会话注册表：跨连接存活。
+///
+/// - TUI：`launch.rs` 创建一次（等效进程级）。
+/// - Web：`run_web_server` 创建一次存入 `WebServerState`；每个 `/ws/acp` 连接的
+///   `run_acp_server` 共享同一实例。WS 断开只销毁该连接的 server task，会话状态
+///   （SessionState）与 per-session prompt 串行锁保留，重连 `session/load` 复用。
+#[derive(Clone, Default)]
+pub struct SessionRegistry {
+    pub(crate) sessions: SharedSessions,
+    pub(crate) prompt_locks: SharedPromptLocks,
+}
+
+impl SessionRegistry {
+    /// 取消所有在途 prompt（协作式 `cancel()`），返回被取消的 prompt 数。
+    ///
+    /// 供连接断开清理与 takeover 复用。被取消的任务自行收尾：写回 partial history、
+    /// 清 `cancel_token`、释放 transport Arc → 旧 socket 随之关闭。会话状态本身
+    /// 保留（重连 `session/load` 复用）。
+    pub(crate) async fn cancel_all_inflight(&self) -> usize {
+        let sessions = self.sessions.lock().await;
+        let tokens: Vec<AgentCancellationToken> = sessions
+            .values()
+            .filter_map(|s| s.cancel_token.clone())
+            .collect();
+        let count = tokens.len();
+        for token in &tokens {
+            token.cancel();
+        }
+        count
+    }
+}
 
 /// Main ACP server loop. Accepts any `AcpTransport` (mpsc for TUI, stdio for IDE).
 ///
@@ -103,12 +137,15 @@ type SharedSessions = Arc<tokio::sync::Mutex<HashMap<String, SessionState>>>;
 pub async fn run_acp_server(
     transport: Arc<dyn peri_acp::transport::AcpTransport>,
     cfg: AcpServerConfig,
+    registry: SessionRegistry,
 ) {
-    let sessions: SharedSessions = Arc::new(tokio::sync::Mutex::new(HashMap::new()));
+    // sessions / prompt_locks 由调用方以进程级持有（SessionRegistry），本函数只借用：
+    // 连接断开销毁的只是本 task，不销毁会话状态（Web 重连后复用同一份）。
+    // 用 Arc clone 保留 registry 完整所有权，供收尾时 `cancel_all_inflight` 使用。
+    let sessions = registry.sessions.clone();
     // Per-session prompt serialization lock: ensures that when a prompt completes
     // (state.history updated) the next prompt for the same session sees the updated history.
-    let prompt_locks: Arc<tokio::sync::Mutex<HashMap<String, Arc<tokio::sync::Mutex<()>>>>> =
-        Arc::new(tokio::sync::Mutex::new(HashMap::new()));
+    let prompt_locks = registry.prompt_locks.clone();
 
     while let Some(msg) = transport.recv().await {
         match msg {
@@ -375,5 +412,33 @@ pub async fn run_acp_server(
                 // Responses are routed internally by the transport's pending map.
             }
         }
+    }
+    // ── 连接断开清理：取消所有在途 prompt（协作式）。──
+    // 会话状态保留供重连复用；被取消的 prompt 任务自行收尾（写回 partial
+    // history、清 cancel_token、释放 transport Arc → 旧 socket 随之关闭）。
+    let count = registry.cancel_all_inflight().await;
+    if count > 0 {
+        tracing::info!(count, "ACP connection closed: cancelled in-flight prompts");
+    }
+}
+
+/// 测试辅助：构造一个挂有 cancel_token 的 SessionState（web 接管/断线测试用）。
+#[cfg(test)]
+pub(crate) fn make_session_state_with_cancel(
+    session_id: &str,
+    token: AgentCancellationToken,
+) -> SessionState {
+    SessionState {
+        session_id: session_id.to_string(),
+        thread_id: session_id.to_string(),
+        cwd: "/tmp".to_string(),
+        history: Vec::new(),
+        cancel_token: Some(token),
+        frozen: None,
+        recall_items: Vec::new(),
+        agent_pool: peri_acp::session::agent_pool::AgentPool::new(),
+        workflow_middleware: None,
+        title: None,
+        tags: Vec::new(),
     }
 }

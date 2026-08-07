@@ -9,7 +9,7 @@ use anyhow::Result;
 use tokio::sync::mpsc;
 
 use crate::acp_client::{AcpNotification, AcpTuiClient};
-use crate::acp_server::{AcpServerConfig, run_acp_server};
+use crate::acp_server::{AcpServerConfig, SessionRegistry, run_acp_server};
 use crate::app::App;
 use crate::app::agent::LlmProvider;
 use crate::config::config_path;
@@ -251,8 +251,9 @@ pub async fn build_app_and_acp(
             };
 
             let (client_transport, server_transport) = mpsc_transport_pair();
+            let registry = SessionRegistry::default();
             tokio::spawn(async move {
-                run_acp_server(Arc::new(server_transport), server_config).await;
+                run_acp_server(Arc::new(server_transport), server_config, registry).await;
             });
 
             let (acp_client, notification_rx) = AcpTuiClient::new(client_transport);

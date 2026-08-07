@@ -1925,8 +1925,8 @@
             Acp.onOpen = async () => {
                 await refreshSessions().catch(() => {});
                 await refreshFileTree().catch(() => {});
-                // 重连后的会话连续性：服务端 session map 是 per-connection（断线即清空），
-                // 若此前有活跃会话则重新 session/load 以恢复消息视图。
+                // 重连后的会话连续性：服务端 SessionRegistry 为进程级（断线不清空），
+                // 重连后 session/load 复用同一份会话状态并恢复消息视图。
                 if (State.currentId) {
                     await loadSession(State.currentId, State.currentCwd).catch(() => {});
                 }

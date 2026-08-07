@@ -9,10 +9,17 @@
 //! 连接关闭后归还槽位，前端 3s 自动重连可恢复——否则首次连接一旦结束
 //! （刷新/断线）后续连接永远命中 busy）。
 //!
+//! 会话状态生命周期：`SessionRegistry`（`crate::acp_server`，进程级）跨连接存活。
+//! WS 断开只销毁本连接的 server task 与传输层；会话运行态（history / agent_pool /
+//! workflow_middleware）保留，前端 3s 自动重连后 `session/load` 复用同一份状态。
+//! 断线/接管时在途 prompt 被协作式取消（见 `run_acp_server` 收尾清理与 takeover
+//! 分支），避免孤儿 LLM 任务。
+//!
 //! 多客户端占用与强制接管：第二个连接命中 busy 时，服务端发送 JSON 通知
 //! `session/busy` 后关闭连接；前端弹确认框，用户确认后以 `?takeover=1`
-//! 重连。takeover 连接会 abort 当前活跃连接的任务（`WebServerState.active_conn`）
-//! 并等待槽位释放后接管；`WsAcpTransport` 的 `Drop` 实现会终止 reader 循环，
+//! 重连。takeover 连接先协作式取消在途 prompt（宽限 `TAKEOVER_GRACE`），
+//! 超时后 abort 当前活跃连接的任务（`WebServerState.active_conn`）并等待槽位
+//! 释放后接管；`WsAcpTransport` 的 `Drop` 实现会终止 reader 循环，
 //! 保证被踢出的旧客户端 socket 立即关闭（而非半开连接）。
 
 use std::sync::Arc;
@@ -32,7 +39,15 @@ use peri_acp::transport::AcpTransport;
 use peri_acp::transport::router::RequestRouter;
 use peri_acp::transport::types::{AcpError, IncomingMessage, RequestId};
 
-use crate::acp_server::{AcpServerConfig, run_acp_server};
+use crate::acp_server::{AcpServerConfig, SessionRegistry, run_acp_server};
+
+/// Server-initiated keepalive：对抗代理/NAT 空闲连接回收。axum 底层 tungstenite
+/// 无条件自动回 pong，本 ping 只需让连接在代理侧保持活跃。载荷 < 125B。
+const WS_PING_INTERVAL: std::time::Duration = std::time::Duration::from_secs(30);
+
+/// takeover 宽限：取消在途 prompt 后等待旧 server 自然退出的窗口，
+/// 超时后 abort 兜底。无在途工作时宽限为 0（立即 abort）。
+const TAKEOVER_GRACE: std::time::Duration = std::time::Duration::from_secs(1);
 
 // ─── WsAcpTransport ──────────────────────────────────────────────────────────
 
@@ -66,13 +81,13 @@ impl Drop for WsAcpTransport {
 }
 
 impl WsAcpTransport {
-    pub fn new(socket: WebSocket) -> Self {
+    pub fn new(socket: WebSocket, ping_interval: std::time::Duration) -> Self {
         let (sink, stream) = socket.split();
         let (tx, rx) = tokio::sync::mpsc::unbounded_channel::<IncomingMessage>();
         let (outbound_tx, outbound_rx) = tokio::sync::mpsc::unbounded_channel::<WsMessage>();
         let router = RequestRouter::new();
         let reader_task = tokio::spawn(reader_loop(stream, tx, router.clone()));
-        let sender_task = tokio::spawn(sender_loop(sink, outbound_rx));
+        let sender_task = tokio::spawn(sender_loop(sink, outbound_rx, ping_interval));
         Self {
             outbound_tx,
             rx: tokio::sync::Mutex::new(rx),
@@ -89,15 +104,29 @@ impl WsAcpTransport {
     }
 }
 
-/// 出站 sender：把 outbound channel 的消息按序写入 WS sink。
-/// 客户端消费慢时消息在 channel 排队，服务端管线不被阻塞。
+/// 出站 sender：把 outbound channel 的消息按序写入 WS sink，并周期性发送
+/// keepalive ping（对抗代理/NAT 空闲回收）。客户端消费慢时消息在 channel 排队，
+/// 服务端管线不被阻塞。
 async fn sender_loop(
     mut sink: futures_util::stream::SplitSink<WebSocket, WsMessage>,
     mut rx: tokio::sync::mpsc::UnboundedReceiver<WsMessage>,
+    ping_interval: std::time::Duration,
 ) {
-    while let Some(msg) = rx.recv().await {
-        if sink.send(msg).await.is_err() {
-            break; // socket 已关闭
+    let mut ping = tokio::time::interval(ping_interval);
+    ping.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+    loop {
+        tokio::select! {
+            msg = rx.recv() => {
+                let Some(msg) = msg else { break }; // outbound channel 关闭
+                if sink.send(msg).await.is_err() {
+                    break; // socket 已关闭
+                }
+            }
+            _ = ping.tick() => {
+                if sink.send(WsMessage::Ping(vec![])).await.is_err() {
+                    break; // socket 已关闭
+                }
+            }
         }
     }
     // sink drop → 写半关闭；后续 send_frame 因 channel 关闭失败
@@ -190,6 +219,10 @@ pub struct WebServerState {
     pub acp_config: Arc<tokio::sync::Mutex<Option<AcpServerConfig>>>,
     /// 当前活跃 ACP 连接的 server task 句柄：`?takeover=1` 连接 abort 它以踢出旧客户端。
     pub active_conn: Arc<tokio::sync::Mutex<Option<tokio::task::AbortHandle>>>,
+    /// 进程级会话注册表：跨连接存活（断线/重连/接管共享）。
+    pub registry: SessionRegistry,
+    /// WS keepalive ping 间隔（生产默认 `WS_PING_INTERVAL`；测试注入短间隔）。
+    pub ws_ping_interval: std::time::Duration,
     /// PTY 状态（复用 peri-web-pty 的 /ws/pty）。
     pub pty: peri_web_pty::session_state::SessionState,
 }
@@ -227,16 +260,38 @@ async fn run_acp_ws(socket: WebSocket, state: WebServerState, takeover: bool) {
     let config = match slot {
         Some(config) => config,
         None if takeover => {
-            // 强行接管：abort 当前活跃连接（其 cleanup 会归还配置槽位），
-            // 轮询等待槽位释放后接管。
-            // abort 放在循环内执行：覆盖"槽位已消费但 active_conn 尚未登记"的
-            // 微小竞态窗口（run_acp_ws 中 spawn 与 active_conn 赋值之间），
-            // 否则该窗口内接管的连接会永久轮询空转（对已 abort 的句柄重复
-            // abort 是安全的 no-op）。
-            tracing::info!("ACP WebSocket takeover requested: aborting active connection");
+            // 强制接管。先协作式取消在途 prompt：任务收尾后释放 transport Arc →
+            // 旧 socket 关闭 → 旧 server 的 recv() 返回 None → 自然退出（保留写回），
+            // 而非硬杀丢收尾。abort 仅作宽限超时后的兜底。
+            tracing::info!("ACP WebSocket takeover requested: cancelling in-flight prompts");
+            let inflight = state.registry.cancel_all_inflight().await;
+            tracing::info!(count = inflight, "takeover: cancelled in-flight prompts");
+
+            // 宽限窗口等待旧 server 自然退出；无在途工作时宽限为 0 → 首个循环即
+            // abort（行为与现状一致，无额外延迟）。abort 放在循环内执行：覆盖
+            // "槽位已消费但 active_conn 尚未登记"的微小竞态窗口（run_acp_ws 中
+            // spawn 与 active_conn 赋值之间），否则该窗口内接管的连接会永久轮询
+            // 空转（对已 abort 的句柄重复 abort 是安全的 no-op）。
+            let deadline = std::time::Instant::now()
+                + if inflight == 0 {
+                    std::time::Duration::ZERO
+                } else {
+                    TAKEOVER_GRACE
+                };
             loop {
-                if let Some(handle) = state.active_conn.lock().await.take() {
-                    handle.abort();
+                {
+                    let mut guard = state.active_conn.lock().await;
+                    if let Some(handle) = guard.take() {
+                        if !handle.is_finished() && std::time::Instant::now() < deadline {
+                            *guard = Some(handle); // 还在宽限内：放回继续等
+                        } else {
+                            if !handle.is_finished() {
+                                handle.abort();
+                                tracing::warn!("takeover: grace expired, aborted old connection");
+                            }
+                            // handle 已结束或已 abort → 清空
+                        }
+                    }
                 }
                 if let Some(config) = state.acp_config.lock().await.take() {
                     break config;
@@ -259,8 +314,10 @@ async fn run_acp_ws(socket: WebSocket, state: WebServerState, takeover: bool) {
     };
 
     tracing::info!("ACP WebSocket connection established");
-    let transport = WsAcpTransport::new(socket);
-    let task = tokio::spawn(run_acp_server(Arc::new(transport), config.clone()));
+    let transport = WsAcpTransport::new(socket, state.ws_ping_interval);
+    let task = tokio::spawn(
+        run_acp_server(Arc::new(transport), config.clone(), state.registry.clone()),
+    );
     let task_id = task.id();
     *state.active_conn.lock().await = Some(task.abort_handle());
     // 等待连接关闭或被 takeover abort（aborted 时 task.await 返回 Err，仍走下方 cleanup）
@@ -288,6 +345,8 @@ pub async fn run_web_server(cwd: String, host: String, port: u16) -> anyhow::Res
     let state = WebServerState {
         acp_config: Arc::new(tokio::sync::Mutex::new(Some(acp_config))),
         active_conn: Arc::new(tokio::sync::Mutex::new(None)),
+        registry: SessionRegistry::default(),
+        ws_ping_interval: WS_PING_INTERVAL,
         pty: peri_web_pty::session_state::SessionState::new(Some(cwd), None),
     };
 
@@ -318,6 +377,8 @@ pub async fn run_web_server(cwd: String, host: String, port: u16) -> anyhow::Res
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    use peri_agent::agent::AgentCancellationToken;
 
     /// 通过内存双 channel 模拟 WS，验证 WsAcpTransport 帧模型与
     /// `IncomingMessage` serde 解析（请求/响应/通知）。
@@ -499,6 +560,8 @@ mod tests {
         let state = WebServerState {
             acp_config: Arc::new(tokio::sync::Mutex::new(Some(acp_config))),
             active_conn: Arc::new(tokio::sync::Mutex::new(None)),
+            registry: SessionRegistry::default(),
+            ws_ping_interval: WS_PING_INTERVAL,
             pty: peri_web_pty::session_state::SessionState::new(None, None),
         };
         let app = Router::new()
@@ -545,6 +608,279 @@ mod tests {
             ws_sessions_count(&list_t),
             1,
             "强行接管后 session/list 必须返回完整会话列表（回归：接管后列表为空）"
+        );
+    }
+
+    /// 启动测试 axum 服务器（装配对齐 `test_busy_then_takeover`），
+    /// 返回 `(ws_base, state)`。state 供白盒断言（registry 会话状态）。
+    async fn spawn_test_server(
+        tmp: &tempfile::TempDir,
+        ping_interval: std::time::Duration,
+        registry: SessionRegistry,
+    ) -> (String, WebServerState) {
+        let acp_config = build_test_acp_config(tmp).await;
+
+        let state = WebServerState {
+            acp_config: Arc::new(tokio::sync::Mutex::new(Some(acp_config))),
+            active_conn: Arc::new(tokio::sync::Mutex::new(None)),
+            registry,
+            ws_ping_interval: ping_interval,
+            pty: peri_web_pty::session_state::SessionState::new(None, None),
+        };
+        let app = Router::new()
+            .route("/ws/acp", get(handle_ws_acp))
+            .with_state(state.clone());
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        // axum 0.7.9 的 Serve 实现 IntoFuture 而非 Future，需包一层 async block
+        tokio::spawn(async move { axum::serve(listener, app).await });
+
+        let base = format!("ws://{addr}/ws/acp");
+        (base, state)
+    }
+
+    /// 构建测试用 `AcpServerConfig`（thread_store 预置 1 个持久化会话）。
+    /// 供 HTTP 集成测试与白盒 `run_acp_server` 测试复用。
+    async fn build_test_acp_config(tmp: &tempfile::TempDir) -> AcpServerConfig {
+        use std::collections::BTreeMap;
+        use std::sync::Arc;
+
+        use peri_acp::provider::{PeriConfig, ProviderConfig, ProviderModels};
+        use peri_agent::thread::{FilesystemThreadStore, ThreadMeta, ThreadStore};
+        use peri_middlewares::hitl::shared_mode::{PermissionMode, SharedPermissionMode};
+
+        let store: Arc<dyn ThreadStore> =
+            Arc::new(FilesystemThreadStore::new(tmp.path().join("threads")));
+        let mut meta = ThreadMeta::new("/tmp");
+        meta.title = Some("seed-会话".to_string());
+        meta.message_count = 1;
+        store.create_thread(meta).await.unwrap();
+
+        let provider_cfg = ProviderConfig {
+            id: "p1".into(),
+            provider_type: "openai".into(),
+            api_key: "sk-test".into(),
+            models: ProviderModels {
+                sonnet: "gpt-4o".into(),
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+        let mut peri_config = PeriConfig::default();
+        peri_config.config.active_alias = "sonnet".to_string();
+        peri_config.config.providers = vec![provider_cfg];
+        let provider = crate::app::agent::LlmProvider::from_config(&peri_config).unwrap();
+        let session_manager = peri_acp::session::SessionManager::new(
+            store.clone(),
+            provider.clone(),
+            Arc::new(peri_config.clone()),
+            SharedPermissionMode::new(PermissionMode::Bypass),
+            None,
+            None,
+        );
+        AcpServerConfig {
+            provider: Arc::new(parking_lot::RwLock::new(provider)),
+            peri_config: Arc::new(parking_lot::RwLock::new(peri_config)),
+            permission_mode: SharedPermissionMode::new(PermissionMode::Bypass),
+            cron_scheduler: None,
+            mcp_pool: None,
+            channel_state: None,
+            plugin_skill_roots: Vec::new(),
+            plugin_agent_dirs: Vec::new(),
+            plugin_hooks: Vec::new(),
+            plugin_loaded: Vec::new(),
+            hook_groups: Vec::new(),
+            plugin_lsp_servers: Vec::new(),
+            tool_search_index: Arc::new(peri_middlewares::tool_search::ToolSearchIndex::new()),
+            shared_tools: Arc::new(parking_lot::RwLock::new(BTreeMap::new())),
+            thread_store: store,
+            langfuse_session: None,
+            config_path: tmp.path().join("test_config.json"),
+            session_manager,
+        }
+    }
+
+    #[tokio::test]
+    async fn test_keepalive_ping_sent() {
+        let tmp = tempfile::TempDir::new().unwrap();
+        let (base, _state) = spawn_test_server(
+            &tmp,
+            std::time::Duration::from_millis(100),
+            SessionRegistry::default(),
+        )
+        .await;
+
+        let (mut ws, _) = tokio_tungstenite::connect_async(&base).await.unwrap();
+        // 2s 内应收到至少一个服务端 keepalive Ping 帧（tungstenite 客户端会
+        // 收到 Message::Ping 并自动回 pong）。
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(2);
+        let mut saw_ping = false;
+        while std::time::Instant::now() < deadline {
+            match tokio::time::timeout(std::time::Duration::from_millis(500), ws.next()).await {
+                Ok(Some(Ok(TWsMessage::Ping(_)))) => {
+                    saw_ping = true;
+                    break;
+                }
+                Ok(Some(Ok(_))) => continue,
+                Ok(Some(Err(_))) | Ok(None) => panic!("ws closed before keepalive ping"),
+                Err(_) => continue,
+            }
+        }
+        assert!(saw_ping, "应在短窗口内收到服务端 keepalive Ping");
+    }
+
+    #[tokio::test]
+    async fn test_takeover_cancels_inflight_prompt() {
+        use crate::acp_server::make_session_state_with_cancel;
+
+        let tmp = tempfile::TempDir::new().unwrap();
+        let token = AgentCancellationToken::new();
+        let registry = SessionRegistry::default();
+        registry.sessions.lock().await.insert(
+            "seed-sid".to_string(),
+            make_session_state_with_cancel("seed-sid", token.clone()),
+        );
+        let (base, _state) = spawn_test_server(&tmp, WS_PING_INTERVAL, registry).await;
+
+        // 客户端 A：正常连接（占用槽位，spawn 服务端）
+        let (mut ws_a, _) = tokio_tungstenite::connect_async(&base).await.unwrap();
+        let _ = ws_send_rpc(
+            &mut ws_a,
+            "session/list",
+            serde_json::json!({ "includeHidden": true }),
+        )
+        .await;
+
+        // 客户端 B：?takeover=1 强制接管（预置 token 使宽限生效）
+        let url_t = format!("{base}?takeover=1");
+        let (mut ws_t, _) = tokio_tungstenite::connect_async(&url_t).await.unwrap();
+        let list_t = tokio::time::timeout(
+            std::time::Duration::from_secs(10),
+            ws_send_rpc(
+                &mut ws_t,
+                "session/list",
+                serde_json::json!({ "includeHidden": true }),
+            ),
+        )
+        .await
+        .expect("接管后 session/list 应得到响应（10s 内）");
+        assert_eq!(ws_sessions_count(&list_t), 1, "接管后应看到预置会话");
+
+        // 断言：在途 prompt 被协作式取消，而非孤儿化
+        assert!(token.is_cancelled(), "takeover 应取消在途 prompt 而非孤儿化");
+    }
+
+    /// 最小传输 stub：`recv()` 立即返回 None（模拟已断开的连接）。
+    struct ClosedTransport;
+
+    #[async_trait::async_trait]
+    impl peri_acp::transport::AcpTransport for ClosedTransport {
+        async fn send_request(
+            &self,
+            _method: &str,
+            _params: serde_json::Value,
+        ) -> Result<serde_json::Value, peri_acp::transport::types::AcpError> {
+            Err(peri_acp::transport::types::AcpError::new(-32000, "closed"))
+        }
+        async fn send_notification(
+            &self,
+            _method: &str,
+            _params: serde_json::Value,
+        ) -> Result<(), peri_acp::transport::types::AcpError> {
+            Ok(())
+        }
+        async fn recv(&self) -> Option<peri_acp::transport::types::IncomingMessage> {
+            None // 立即断开 → run_acp_server 循环退出
+        }
+        async fn send_response(
+            &self,
+            _id: peri_acp::transport::types::RequestId,
+            _result: Result<serde_json::Value, peri_acp::transport::types::AcpError>,
+        ) -> Result<(), peri_acp::transport::types::AcpError> {
+            Ok(())
+        }
+    }
+
+    #[tokio::test]
+    async fn test_disconnect_cancels_inflight_prompts() {
+        use crate::acp_server::make_session_state_with_cancel;
+
+        let tmp = tempfile::TempDir::new().unwrap();
+        let acp_config = build_test_acp_config(&tmp).await;
+        let token = AgentCancellationToken::new();
+        let registry = SessionRegistry::default();
+        registry.sessions.lock().await.insert(
+            "seed-sid".to_string(),
+            make_session_state_with_cancel("seed-sid", token.clone()),
+        );
+
+        // 直接驱动 run_acp_server（不经 HTTP）：连接即刻断开 → 循环退出 → 清理
+        run_acp_server(Arc::new(ClosedTransport), acp_config, registry.clone()).await;
+
+        assert!(token.is_cancelled(), "断线清理应取消在途 prompt（防孤儿化）");
+        assert!(
+            registry.sessions.lock().await.contains_key("seed-sid"),
+            "会话状态应保留供重连复用"
+        );
+    }
+
+    #[tokio::test]
+    async fn test_reconnect_reuses_session_state() {
+        let tmp = tempfile::TempDir::new().unwrap();
+        let (base, state) = spawn_test_server(
+            &tmp,
+            WS_PING_INTERVAL,
+            SessionRegistry::default(),
+        )
+        .await;
+
+        // 1) 客户端 A：session/new → sid
+        let (mut ws_a, _) = tokio_tungstenite::connect_async(&base).await.unwrap();
+        let new_resp = ws_send_rpc(
+            &mut ws_a,
+            "session/new",
+            serde_json::json!({ "cwd": "/tmp" }),
+        )
+        .await;
+        let sid = new_resp["result"]["sessionId"]
+            .as_str()
+            .expect("session/new 应返回 sessionId")
+            .to_string();
+
+        // 2) 断开 A（模拟刷新/断线），并等待旧 server 退出、归还单连接槽位
+        drop(ws_a);
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        while state.acp_config.lock().await.is_none() && std::time::Instant::now() < deadline {
+            tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+        }
+
+        // 3) 白盒断言：断线未销毁会话状态（进程级 SessionRegistry 存活）
+        assert!(
+            state.registry.sessions.lock().await.contains_key(&sid),
+            "断线后会话状态应保留在进程级注册表中"
+        );
+
+        // 4) 客户端 A2 重连：session/load 复用同一份会话（而非 session/new 重建）
+        let (mut ws_a2, _) = tokio_tungstenite::connect_async(&base).await.unwrap();
+        let load_resp = tokio::time::timeout(
+            std::time::Duration::from_secs(10),
+            ws_send_rpc(
+                &mut ws_a2,
+                "session/load",
+                serde_json::json!({ "sessionId": sid }),
+            ),
+        )
+        .await
+        .expect("session/load 应得到响应（10s 内）");
+        assert!(
+            load_resp["result"].is_object(),
+            "重连后 session/load 应成功恢复会话"
+        );
+        // 5) load 后会话仍唯一（未因重连新建重复会话）
+        assert_eq!(
+            state.registry.sessions.lock().await.len(),
+            1,
+            "重连后注册表不应出现重复会话"
         );
     }
 }
