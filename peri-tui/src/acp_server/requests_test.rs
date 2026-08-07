@@ -703,3 +703,93 @@ async fn test_session_list_workspaces_去重统计() {
     assert_eq!(workspaces[0]["cwd"], "/proj-a");
     assert_eq!(workspaces[0]["session_count"], 2);
 }
+
+// ── workspace/list_dirs、workspace/open 与 session/new cwd 强制 ───────────────
+
+#[tokio::test]
+async fn test_workspace_list_dirs_经handle_request分发() {
+    let tmp = tempfile::TempDir::new().unwrap();
+    std::fs::create_dir_all(tmp.path().join("sub")).unwrap();
+
+    let provider_cfg = make_provider_config("a", "openai", "sk-openai-test", "gpt-4o");
+    let peri_config = make_peri_config_with_provider(provider_cfg);
+    let provider = LlmProvider::from_config(&peri_config).unwrap();
+    let cfg = make_server_config(peri_config, provider, &tmp);
+    let transport: Arc<dyn peri_acp::transport::AcpTransport> = Arc::new(MockTransport);
+
+    let resp = handle_request(
+        "workspace/list_dirs",
+        &json!({ "path": tmp.path().to_string_lossy().to_string() }),
+        &cfg,
+        &mut HashMap::new(),
+        &transport,
+    )
+    .await
+    .expect("workspace/list_dirs 应成功");
+
+    let dirs = resp["dirs"].as_array().unwrap();
+    let names: Vec<&str> = dirs.iter().filter_map(|d| d["name"].as_str()).collect();
+    assert!(names.contains(&"sub"));
+}
+
+#[tokio::test]
+async fn test_workspace_open_无switcher返回不支持() {
+    let tmp = tempfile::TempDir::new().unwrap();
+
+    let provider_cfg = make_provider_config("a", "openai", "sk-openai-test", "gpt-4o");
+    let peri_config = make_peri_config_with_provider(provider_cfg);
+    let provider = LlmProvider::from_config(&peri_config).unwrap();
+    let cfg = make_server_config(peri_config, provider, &tmp); // workspace_switch = None
+    let transport: Arc<dyn peri_acp::transport::AcpTransport> = Arc::new(MockTransport);
+
+    let err = handle_request(
+        "workspace/open",
+        &json!({ "cwd": "/tmp" }),
+        &cfg,
+        &mut HashMap::new(),
+        &transport,
+    )
+    .await
+    .expect_err("无 switcher 时应返回错误");
+    assert!(err.message.contains("not supported"), "错误信息: {}", err.message);
+}
+
+#[tokio::test]
+async fn test_session_new_web模式强制活跃目录() {
+    let tmp = tempfile::TempDir::new().unwrap();
+
+    let provider_cfg = make_provider_config("a", "openai", "sk-openai-test", "gpt-4o");
+    let peri_config = make_peri_config_with_provider(provider_cfg);
+    let provider = LlmProvider::from_config(&peri_config).unwrap();
+    let mut cfg = make_server_config(peri_config, provider, &tmp);
+    // 模拟 web 模式：设置 active_cwd + 注入假 switcher
+    cfg.active_cwd = "/fake/active/dir".to_string();
+    struct NoopSwitch;
+    #[async_trait]
+    impl crate::acp_server::WorkspaceSwitch for NoopSwitch {
+        async fn switch(
+            &self,
+            _cwd: &str,
+        ) -> Result<serde_json::Value, peri_acp::transport::types::AcpError> {
+            unreachable!("本测试不调用 workspace/open")
+        }
+    }
+    cfg.workspace_switch = Some(Arc::new(NoopSwitch));
+    let transport: Arc<dyn peri_acp::transport::AcpTransport> = Arc::new(MockTransport);
+
+    let resp = handle_request(
+        "session/new",
+        &json!({ "cwd": "/client/sent/dir", "permission_mode": "default" }),
+        &cfg,
+        &mut HashMap::new(),
+        &transport,
+    )
+    .await
+    .expect("session/new 应成功");
+
+    // ThreadStore 是 Filesystem 实现，thread 元数据含 cwd；从响应拿 sessionId 后查 store
+    let sid = resp["sessionId"].as_str().unwrap();
+    let threads = cfg.thread_store.list_threads().await.unwrap();
+    let t = threads.iter().find(|t| t.id == sid).unwrap();
+    assert_eq!(t.cwd, "/fake/active/dir", "web 模式应忽略前端 cwd 参数");
+}
