@@ -710,6 +710,12 @@ paste-truncated = 粘贴已截断至 { $max } 字符
 submit-blocked = 当前请求运行中，稍后再执行该命令
 export-success = 已导出消息文本：{ $path }
 export-fail = 导出消息文本失败：{ $error }
+
+# ---- Shell Command (!cmd) ----
+shell-exit-code = [退出码: { $code }]
+shell-spawn-error = shell 命令执行失败：{ $error }
+shell-timeout = shell 命令超时，已终止
+shell-truncated = [输出已截断，仅显示末尾 { $max } 字符]
 cancel-request-sent = 已发送取消请求
 bg-task-notify-completed = [✓] { $name } 完成 ({ $duration }s)
 bg-task-notify-failed = [✗] { $name } 失败 ({ $duration }s)

@@ -94,6 +94,8 @@
             .msg.user .bubble { background: #2a3550; border-radius: 8px; padding: 8px 12px; max-width: 80%;
                                 white-space: pre-wrap; word-break: break-word; }
             .msg.assistant .bubble { border-left: 2px solid var(--accent); padding-left: 10px; }
+            .msg .bubble.shell { font-family: var(--mono); font-size: 12px; line-height: 1.5; white-space: pre-wrap;
+                                 word-break: break-word; max-height: 40vh; overflow: auto; }
             .msg.system { text-align: center; color: var(--dim); font-size: 12px; margin: 8px 0; }
             .msg .thinking { background: var(--panel2); border-radius: 4px; padding: 4px 8px; margin-bottom: 6px;
                              font-size: 12px; color: var(--dim); }
@@ -228,6 +230,8 @@
                                      word-break: break-all; max-height: 160px; overflow-y: auto; margin: 6px 0; }
             #ask-box .ask-q { margin-top: 10px; }
             #ask-box .ask-q .qlabel { color: var(--dim); font-size: 12px; margin-bottom: 4px; }
+            #ask-box .ask-q .qdesc { font-size: 13px; color: var(--fg); white-space: pre-wrap;
+                                     word-break: break-word; margin-bottom: 6px; }
             #ask-box .ask-q select, #ask-box .ask-q input[type="text"] { width: 100%; }
             #ask-box .ask-q label.multi { display: flex; gap: 6px; align-items: center; padding: 2px 0;
                                           cursor: pointer; font-size: 13px; }
@@ -398,11 +402,14 @@
                 ws.onmessage = (ev) => {
                     if (this.ws !== ws) return;
                     let msg; try { msg = JSON.parse(ev.data); } catch { return; }
-                    if (msg.id !== undefined && this.pending.has(msg.id)) {
-                        // 本端发起的请求 → 服务端应答
-                        const p = this.pending.get(msg.id); this.pending.delete(msg.id);
-                        msg.error ? p.reject(msg.error) : p.resolve(msg.result);
-                    } else if (msg.method) {
+                    // 判别顺序：先看 method（服务端发起的请求/通知），再看 pending
+                    // （本端 RPC 的响应）。服务端请求帧 `{id, method, params}` 与
+                    // RPC 响应帧 `{id, result|error}` 都带 id，且两端 id 计数器独立
+                    // 都从 1 递增——若先按 pending.has(id) 匹配，elicitation/create
+                    // 等服务端请求的 id 撞上本端在途 RPC 时会被误当响应吞掉（modal
+                    // 永不弹出、服务端 30s 超时）。请求必有 method，响应必有
+                    // result/error 且无 method，据此无歧义分流。
+                    if (msg.method) {
                         const req = this.reqHandlers[msg.method];
                         if (req) {
                             // 服务端发起的请求 → 执行 handler 并回发 `{id,result}` / `{id,error}`
@@ -417,6 +424,10 @@
                         } else {
                             (this.notifHandlers[msg.method] || []).forEach((fn) => fn(msg.params));
                         }
+                    } else if (msg.id !== undefined && this.pending.has(msg.id)) {
+                        // 本端发起的请求 → 服务端应答
+                        const p = this.pending.get(msg.id); this.pending.delete(msg.id);
+                        msg.error ? p.reject(msg.error) : p.resolve(msg.result);
                     }
                 };
             },
@@ -522,21 +533,23 @@
             body.innerHTML = item.bodyHtml || "";
             // 表单输入区（elicitation 的 schema properties）
             for (const inp of item.inputs || []) {
+                // 问题正文（description），header 仅为标签
+                const qdesc = inp.description ? `<div class="qdesc">${esc(inp.description)}</div>` : "";
                 if (inp.kind === "select") {
                     const opts = (inp.options || []).map((o) =>
                         `<option value="${esc(o.value)}" ${o.value === inp.defaultValue ? "selected" : ""}>${esc(o.label)}</option>`).join("");
                     body.insertAdjacentHTML("beforeend",
-                        `<div class="ask-q"><div class="qlabel">${esc(inp.label)}</div>
+                        `<div class="ask-q"><div class="qlabel">${esc(inp.label)}</div>${qdesc}
                          <select data-k="${esc(inp.key)}">${opts}</select></div>`);
                 } else if (inp.kind === "multiselect") {
                     const opts = (inp.options || []).map((o) =>
                         `<label class="multi"><input type="checkbox" data-multi="${esc(inp.key)}" value="${esc(o.value)}"
                             ${(inp.defaultValue || []).includes(o.value) ? "checked" : ""} /> ${esc(o.label)}</label>`).join("");
                     body.insertAdjacentHTML("beforeend",
-                        `<div class="ask-q"><div class="qlabel">${esc(inp.label)}</div>${opts}</div>`);
+                        `<div class="ask-q"><div class="qlabel">${esc(inp.label)}</div>${qdesc}${opts}</div>`);
                 } else {
                     body.insertAdjacentHTML("beforeend",
-                        `<div class="ask-q"><div class="qlabel">${esc(inp.label)}</div>
+                        `<div class="ask-q"><div class="qlabel">${esc(inp.label)}</div>${qdesc}
                          <input type="text" data-k="${esc(inp.key)}" value="${esc(inp.defaultValue || "")}" /></div>`);
                 }
             }
@@ -559,7 +572,7 @@
             cancelBtn.textContent = "取消";
             cancelBtn.onclick = () => done(null);
             acts.appendChild(cancelBtn);
-            for (const a of actions || []) {
+            for (const a of item.actions || []) {
                 const btn = document.createElement("button");
                 btn.className = "btn" + (a.primary ? " primary" : "") + (a.danger ? " danger" : "");
                 btn.textContent = a.label;
@@ -597,6 +610,8 @@
             const inputs = keys.map((key) => {
                 const p = properties[key] || {};
                 const label = p.title || key;
+                // 问题正文在 description（与 TUI acp_notifier::parse_elicitation_questions 同源）
+                const description = p.description || "";
                 const options = (p.oneOf || []).map((o) => ({ value: o.const, label: o.title || o.const }));
                 // 多选：items.anyOf（titled）或 items.enum（plain string）两种 wire 形态
                 const multiItems = (p.items && p.items.anyOf) || [];
@@ -605,14 +620,14 @@
                     : ((p.items && p.items.enum) || []).map((v) => ({ value: v, label: v }));
                 if (p.type === "array" || multiOptions.length) {
                     return {
-                        key, label,
+                        key, label, description,
                         kind: "multiselect",
                         options: multiOptions,
                         defaultValue: p.default || [],
                     };
                 }
-                if (options.length) return { key, label, kind: "select", options, defaultValue: p.default || options[0] && options[0].value };
-                return { key, label, kind: "text", defaultValue: p.default || "" };
+                if (options.length) return { key, label, description, kind: "select", options, defaultValue: p.default || options[0] && options[0].value };
+                return { key, label, description, kind: "text", defaultValue: p.default || "" };
             });
             const bodyHtml = params.message ? `<div>${esc(params.message)}</div>` : "";
             return askModal("问题", bodyHtml, inputs, [
@@ -1200,6 +1215,16 @@
                 if (!msg.bubbleEl) {
                     msg.bubbleEl = document.createElement("div");
                     msg.bubbleEl.className = "bubble";
+                    msg.el.appendChild(msg.bubbleEl);
+                }
+                msg.bubbleEl.textContent = msg.text;
+                return;
+            }
+            if (msg.shell) {
+                // `!cmd` 本地 shell 输出：纯文本 pre 渲染，不经过 markdown（避免转义破坏输出）
+                if (!msg.bubbleEl) {
+                    msg.bubbleEl = document.createElement("div");
+                    msg.bubbleEl.className = "bubble shell";
                     msg.el.appendChild(msg.bubbleEl);
                 }
                 msg.bubbleEl.textContent = msg.text;
@@ -1971,6 +1996,9 @@
         }
 
         async function submitPrompt(text) {
+            // `!cmd`：本地 shell 执行，不经 LLM / 不创建会话（与 TUI `!` 命令语义一致）
+            const bang = text.trim().match(/^!\s*(.+)$/s);
+            if (bang) { await submitShellCommand(bang[1]); return; }
             State.prompting = true;
             State.cancelRequested = false;
             renderPromptState();
@@ -2022,6 +2050,54 @@
             }
             // 本轮结束（成功/失败/已取消均视为空闲）：
             // 已取消则不自动续发队列，否则按序发送下一条
+            if (State.cancelRequested) {
+                State.cancelRequested = false;
+            } else {
+                const next = State.inputQueue.shift();
+                if (next !== undefined) { submitPrompt(next); return; }
+            }
+            State.prompting = false;
+            renderPromptState();
+            renderInputQueue();
+        }
+
+        // `!cmd` 本地 shell 执行（web 端）：命令 → `peri/shell` RPC（服务端 bash -c，
+        // 最长 60s）→ 输出渲染为 assistant 气泡。不创建会话、不调用 session/prompt。
+        async function submitShellCommand(cmd) {
+            State.prompting = true;
+            renderPromptState();
+            renderInputQueue();
+            // 命令作为 user 气泡（乐观渲染，同正常路径）
+            const el = document.createElement("div");
+            el.className = "msg user";
+            el.innerHTML = `<div class="bubble">${esc("!" + cmd)}</div>`;
+            messagesEl.appendChild(el);
+            const optMsg = { kind: "user", mid: null, text: "!" + cmd, el };
+            State.messages.push(optMsg);
+            State.curUser = optMsg;
+            State.curAssistant = null;
+            State.lastAppend = optMsg;
+            updateTitleFromUserMessage(optMsg);
+            scrollBottom();
+            // assistant 气泡：先占位，RPC 返回后填充输出
+            const asst = makeMessage("assistant", null);
+            asst.shell = true;
+            asst.text = "执行中…";
+            renderMessage(asst);
+            State.lastAppend = asst;
+            scrollBottom();
+            const cwd = (State.currentCwd && State.currentCwd !== ".") ? State.currentCwd : undefined;
+            let out;
+            try {
+                const res = await Acp.rpc("peri/shell", { cmd, cwd }, "peri/shell");
+                out = (res && typeof res.text === "string") ? res.text : "（无输出）";
+            } catch (e) {
+                out = "shell 执行失败: " + ((e && e.message) || JSON.stringify(e));
+            }
+            asst.text = out;
+            renderMessage(asst);
+            scrollBottom();
+            // 队列续发（同正常路径尾部）
             if (State.cancelRequested) {
                 State.cancelRequested = false;
             } else {

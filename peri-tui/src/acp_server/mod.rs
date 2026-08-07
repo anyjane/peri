@@ -411,6 +411,15 @@ pub async fn run_acp_server(
                             send_session_info_update(transport.as_ref(), &prompt_session_id).await;
                         }
                     });
+                } else if method == "peri/shell" {
+                    // Web 客户端 `!cmd` 本地 shell 执行。spawn 执行（最长 60s），
+                    // 不阻塞 ACP 循环（session/cancel 等仍可处理）、不持有 sessions 锁、
+                    // 不创建会话、不经 agent/LLM。结果以同步响应返回。
+                    let transport = Arc::clone(&transport);
+                    tokio::spawn(async move {
+                        let result = requests::handle_shell_request(&params).await;
+                        let _ = transport.send_response(id, result).await;
+                    });
                 } else {
                     let result = if method == "workspace/open" {
                         // workspace/open 的 switcher 实现会调用 cancel_all_inflight()

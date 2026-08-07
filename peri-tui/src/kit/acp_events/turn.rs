@@ -200,6 +200,23 @@ pub(super) fn handle_committed_assistant_text(
     let vm = TuiRenderUnit::TuiAssistantBubble(TuiAssistantBubble {
         text: text.to_string(),
         reasoning: reason_block,
+        preformatted: false,
+        content_hash,
+    });
+    state.committed.push_back(vm);
+    super::render::push_view_models(state);
+    super::render::push_acp_state(state);
+}
+
+/// `!cmd` 本地 shell 命令输出气泡：与 assistant 文本同通道追加到 committed，
+/// 但 `preformatted: true`——渲染时保留原始换行，不经 markdown（soft-break 会把
+/// 单换行折叠成空格，破坏 `ls -l` 等逐行输出）。
+pub(super) fn handle_committed_shell_text(state: &mut BridgeState, text: &str) {
+    let content_hash = tui_hash_str(&format!("!|{}", text));
+    let vm = TuiRenderUnit::TuiAssistantBubble(TuiAssistantBubble {
+        text: text.to_string(),
+        reasoning: None,
+        preformatted: true,
         content_hash,
     });
     state.committed.push_back(vm);

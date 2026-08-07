@@ -370,6 +370,7 @@ pub fn dispatch_and_notify(state: &mut BridgeState, event: &AcpEventData) {
         CommittedAssistantText { text, reasoning } => {
             turn::handle_committed_assistant_text(state, text, reasoning)
         }
+        CommittedShellText { text } => turn::handle_committed_shell_text(state, text),
         ReplayToolStarted {
             tool_id,
             tool_name,

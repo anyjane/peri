@@ -83,6 +83,7 @@ async fn handle_submit(
 ) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
     match request {
         SubmitRequest::AgentText(text) => handle_agent_text_submit(acp_client, cwd, text).await,
+        SubmitRequest::ShellCommand(cmd) => handle_shell_command(cwd, cmd).await,
         SubmitRequest::KeepGoing => handle_keepgoing_submit(acp_client, cwd).await,
         SubmitRequest::SessionControl(SessionControlRequest::Clear) => {
             handle_clear_submit(acp_client, cwd).await
@@ -201,6 +202,141 @@ async fn handle_agent_text_submit(
         Box::new(e) as Box<dyn std::error::Error + Send + Sync>
     })?;
     Ok(())
+}
+
+/// `!cmd` 本地 shell 命令执行。
+///
+/// 语义：
+/// - 整条命令作为 shell 脚本执行（支持管道、分号、重定向、变量等），复用
+///   `peri_middlewares::process::shell_command` 的跨平台 wrapper（Unix `bash -c`）
+/// - 在会话 cwd 下运行；stdout 与 stderr 合并输出
+/// - **不调用 acp_client.prompt()**——不产生 LLM 请求，也不进入 LLM 上下文
+/// - 结果经 `CommittedShellText`（preformatted）气泡直接追加到 committed 渲染
+/// - 超时 / 启动失败 / 非零退出码均以气泡文本呈现并返回 Ok——返回 Err 会被
+///   spawn_submit_consumer 当作 prompt 失败处理并清 loading 状态，语义不符
+const SHELL_COMMAND_TIMEOUT: Duration = Duration::from_secs(60);
+const SHELL_OUTPUT_CAP_CHARS: usize = 50_000;
+
+async fn handle_shell_command(
+    cwd: &str,
+    cmd: String,
+) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
+    let outcome = run_shell_command(cwd, &cmd).await;
+    push_shell_result(outcome.text);
+    Ok(())
+}
+
+/// 在 `cwd` 下执行 shell 脚本并组装展示文本（纯数据返回，便于测试）。
+///
+/// 超时 / 启动失败 / 非零退出码都在 `text` 内以气泡文本呈现，不返回 Err——
+/// 上层 handle_submit 的 Err 会被 spawn_submit_consumer 当作 prompt 失败处理。
+/// `pub(crate)`：web 客户端 `peri/shell` 请求（ACP 侧本地 `!cmd` 执行）复用。
+pub(crate) async fn run_shell_command(cwd: &str, cmd: &str) -> ShellOutcome {
+    let mut command = peri_middlewares::process::shell_command(cmd, &[]);
+    command
+        .current_dir(cwd)
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped())
+        .kill_on_drop(true);
+    #[cfg(unix)]
+    {
+        // 使 bash 成为进程组组长——超时 kill 时连带子进程，避免孤儿进程存活
+        command.process_group(0);
+    }
+
+    let child = match command.spawn() {
+        Ok(c) => c,
+        Err(e) => {
+            return ShellOutcome {
+                text: i18n::tr_args(
+                    "shell-spawn-error",
+                    &[("error".into(), FluentValue::from(e.to_string()))],
+                ),
+            };
+        }
+    };
+    let pid = child.id();
+
+    let output = match tokio::time::timeout(SHELL_COMMAND_TIMEOUT, child.wait_with_output()).await {
+        Ok(Ok(output)) => output,
+        Ok(Err(e)) => {
+            return ShellOutcome {
+                text: i18n::tr_args(
+                    "shell-spawn-error",
+                    &[("error".into(), FluentValue::from(e.to_string()))],
+                ),
+            };
+        }
+        Err(_) => {
+            // 超时：kill_on_drop 已随 future 丢弃终止 shell，这里显式杀进程组兜底
+            if let Some(pid) = pid {
+                peri_middlewares::process::kill_process_group(pid, "KILL");
+            }
+            return ShellOutcome {
+                text: i18n::tr("shell-timeout"),
+            };
+        }
+    };
+
+    let mut combined = output.stdout;
+    combined.extend_from_slice(&output.stderr);
+    let mut text = cap_shell_output(&combined);
+    if !output.status.success()
+        && let Some(code) = output.status.code()
+    {
+        text.push('\n');
+        text.push_str(&i18n::tr_args(
+            "shell-exit-code",
+            &[("code".into(), FluentValue::from(code))],
+        ));
+    }
+    ShellOutcome { text }
+}
+
+/// shell 执行结果：`text` 为可直接渲染的气泡文本。
+pub(crate) struct ShellOutcome {
+    pub(crate) text: String,
+}
+
+/// 将 shell 输出转换为气泡文本：超长时保留末尾 `SHELL_OUTPUT_CAP_CHARS` 字符，
+/// 并在开头标注截断提示（命令输出通常尾部信息更有价值，如构建错误）。
+fn cap_shell_output(bytes: &[u8]) -> String {
+    let lossy = String::from_utf8_lossy(bytes);
+    let total = lossy.chars().count();
+    if total <= SHELL_OUTPUT_CAP_CHARS {
+        return lossy.into_owned();
+    }
+    let keep: String = lossy
+        .chars()
+        .skip(total - SHELL_OUTPUT_CAP_CHARS)
+        .collect();
+    format!(
+        "{}\n\n{}",
+        i18n::tr_args(
+            "shell-truncated",
+            &[(
+                "max".into(),
+                FluentValue::from(SHELL_OUTPUT_CAP_CHARS as i64),
+            )],
+        ),
+        keep
+    )
+}
+
+/// 将 shell 命令结果作为气泡追加到 committed 渲染。
+/// 复用 committed 事件通道（与 input_area 的 LocalUserBubble 同一路径）。
+/// 使用 `CommittedShellText`（preformatted）——shell 输出的单换行不被
+/// markdown soft-break 折叠，逐行原样渲染。
+fn push_shell_result(text: String) {
+    use crate::kit::acp_types::AcpEventData;
+    if let Some(tx) = LOCAL_EVENT_TX.get() {
+        let _ = tx.send(AcpEventWithEpoch {
+            event: AcpEventData::CommittedShellText { text },
+            active_session_id: String::new(),
+        });
+    } else {
+        warn!("LOCAL_EVENT_TX not initialized, shell result dropped");
+    }
 }
 
 /// keepgoing 提交：向 ACP 发送空白 user prompt。

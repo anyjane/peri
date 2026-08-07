@@ -34,6 +34,7 @@ fn test_content_hash_returns_inner_field_for_each_variant() {
     let assistant = TuiRenderUnit::TuiAssistantBubble(TuiAssistantBubble {
         text: "a".into(),
         reasoning: None,
+        preformatted: false,
         content_hash: 22,
     });
     assert_eq!(assistant.content_hash(), 22);
@@ -116,6 +117,7 @@ fn test_recompute_hash_after_collapse_change() {
             text: "thinking".into(),
             collapsed: false,
         }),
+        preformatted: false,
         content_hash: 0,
     };
     bubble.content_hash = TuiAssistantBubble::compute_hash(&bubble.text, bubble.reasoning.as_ref());
@@ -140,6 +142,7 @@ fn test_recompute_hash_no_reasoning_hashes_text_only() {
     let mut bubble = TuiAssistantBubble {
         text: "plain reply".into(),
         reasoning: None,
+        preformatted: false,
         content_hash: 0,
     };
     bubble.recompute_hash();
@@ -184,11 +187,13 @@ fn test_assistant_bubble_partial_eq_ignores_content_hash() {
     let a = TuiAssistantBubble {
         text: "hello".into(),
         reasoning: None,
+        preformatted: false,
         content_hash: 42,
     };
     let b = TuiAssistantBubble {
         text: "hello".into(),
         reasoning: None,
+        preformatted: false,
         content_hash: 99,
     };
     assert_eq!(a, b);

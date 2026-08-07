@@ -3,6 +3,9 @@ use crate::app::panel_types::PanelKind;
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum SubmitRequest {
     AgentText(String),
+    /// `!cmd` shell 命令：本地 shell 执行，不经过 LLM，不进入 LLM 上下文。
+    /// 命令内容为去掉 `!` 前缀并 trim 后的完整脚本（可含管道、分号、重定向等）。
+    ShellCommand(String),
     /// keepgoing：发送空白 user prompt，服务端不插入 user 消息但继续运行 agent loop。
     /// 由消息区 footer 的 keepgoing 按钮触发，不产生本地 user bubble。
     KeepGoing,
@@ -41,7 +44,7 @@ pub enum ExportMode {
 
 /// 统一 slash submit parser。
 ///
-/// 优先级固定为：session control / view action / panel / agent text。
+/// 优先级固定为：session control / view action / panel / `!` shell command / agent text。
 /// 这样可以避免未来本地 panel alias 意外抢占控制命令，同时保持本地 UI slash
 /// 在 Enter 提交时优先于远端 ACP command/skill。未命中的 slash 一律按 AgentText
 /// 处理，不报本地 command 错误。
@@ -77,6 +80,16 @@ pub fn parse_submit_request(input: &str) -> Option<SubmitRequest> {
         && let Some(kind) = crate::kit::panel_registry::panel_for_slash_command(command)
     {
         return Some(SubmitRequest::OpenPanel(kind));
+    }
+
+    // `!cmd` shell 命令：以 `!` 开头（trim 后）即本地执行，优先级高于普通 AgentText。
+    // 单独一个 `!` 或 `!` 后无内容视为退化输入，直接忽略（返回 None）。
+    if let Some(cmd) = trimmed.strip_prefix('!') {
+        let cmd = cmd.trim();
+        if !cmd.is_empty() {
+            return Some(SubmitRequest::ShellCommand(cmd.to_string()));
+        }
+        return None;
     }
 
     Some(SubmitRequest::AgentText(trimmed.to_string()))

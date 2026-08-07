@@ -115,6 +115,82 @@ async fn test_execute_view_action_export_text_writes_notification() {
     assert!(NOTIFICATION.state().read().is_some());
 }
 
+// ---------------------------------------------------------------------------
+// !cmd shell 命令
+// ---------------------------------------------------------------------------
+
+/// `!cmd` 提交只本地执行 shell，绝不创建 ACP session（无 LLM 请求）。
+#[tokio::test]
+async fn test_shell_command_submit_does_not_create_session() {
+    let (client, _server_transport) = make_client_without_pump();
+    let cwd = ".".to_string();
+
+    let result = handle_submit(&client, &cwd, SubmitRequest::ShellCommand("echo x".to_string()))
+        .await;
+    assert!(result.is_ok());
+    assert!(
+        !client.has_session(),
+        "shell 命令不应创建 ACP session / 不应触发 LLM 请求"
+    );
+}
+
+#[tokio::test]
+async fn test_run_shell_command_captures_stdout() {
+    let out = run_shell_command(".", "echo peri-shell-test").await;
+    assert!(
+        out.text.contains("peri-shell-test"),
+        "stdout 应被捕获，实际输出: {}",
+        out.text
+    );
+}
+
+#[tokio::test]
+async fn test_run_shell_command_respects_cwd() {
+    let tempdir = tempfile::tempdir().expect("tempdir");
+    std::fs::write(tempdir.path().join("peri-shell-marker.txt"), "x").expect("write marker");
+    let cwd = tempdir.path().to_str().expect("utf8 path").to_string();
+
+    let out = run_shell_command(&cwd, "ls").await;
+    assert!(
+        out.text.contains("peri-shell-marker.txt"),
+        "shell 应在会话 cwd 下执行，实际输出: {}",
+        out.text
+    );
+}
+
+#[tokio::test]
+async fn test_run_shell_command_reports_nonzero_exit() {
+    let out = run_shell_command(".", "exit 3").await;
+    // i18n bundle 未初始化时 tr 返回 key 本身；初始化后返回 [exit code: 3]
+    assert!(
+        out.text.contains("shell-exit-code")
+            || out.text.contains("exit code")
+            || out.text.contains("退出码"),
+        "非零退出码应体现在输出中，实际输出: {}",
+        out.text
+    );
+}
+
+#[test]
+fn test_cap_shell_output_keeps_short_output() {
+    assert_eq!(cap_shell_output(b"hello world"), "hello world");
+}
+
+#[test]
+fn test_cap_shell_output_truncates_keeping_tail() {
+    let tail_marker = "TAIL-END";
+    let long = format!("{}{tail_marker}", "x".repeat(SHELL_OUTPUT_CAP_CHARS * 2));
+    let out = cap_shell_output(long.as_bytes());
+    // 截断提示在前，开头的 x 洪流被丢弃
+    assert!(!out.starts_with('x'), "开头应被截断");
+    assert!(out.ends_with(tail_marker), "末尾内容应保留");
+    // 保留区至多 CAP 个字符——证明超长头部被丢弃
+    assert!(
+        out.matches('x').count() <= SHELL_OUTPUT_CAP_CHARS,
+        "截断应丢弃头部超长内容"
+    );
+}
+
 #[tokio::test]
 async fn test_clear_request_bypasses_prompt() {
     use crate::kit::tui_render_unit::{TuiAssistantBubble, TuiRenderUnit, tui_hash_str};
@@ -125,6 +201,7 @@ async fn test_clear_request_bypasses_prompt() {
             TuiAssistantBubble {
                 text: "existing".into(),
                 reasoning: None,
+                preformatted: false,
                 content_hash: tui_hash_str("existing|"),
             },
         )]),

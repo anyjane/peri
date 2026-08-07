@@ -938,6 +938,19 @@ where
                 send_request(SubmitRequest::AgentText(text));
             }
         }
+        SubmitRequest::ShellCommand(ref cmd) => {
+            // `!cmd` 本地 shell 命令：与普通文本一样展示用户气泡并进入历史，
+            // 但执行与结果显示完全本地，不经过 ACP/LLM（见 submit_consumer）。
+            let full = format!("!{cmd}");
+            push_history(&full);
+            reset_history_cursor();
+            send_local_user_bubble(&full);
+            if is_loading {
+                show_submit_blocked_notification(&request);
+            } else {
+                send_request(request);
+            }
+        }
         request @ (SubmitRequest::SessionControl(_)
         | SubmitRequest::ViewAction(_)
         | SubmitRequest::KeepGoing) => {
@@ -954,6 +967,7 @@ fn show_submit_blocked_notification(request: &SubmitRequest) {
     let message = match request {
         SubmitRequest::SessionControl(_) => i18n::tr("submit-blocked"),
         SubmitRequest::ViewAction(_) => i18n::tr("submit-blocked"),
+        SubmitRequest::ShellCommand(_) => i18n::tr("submit-blocked"),
         _ => return,
     };
     *crate::kit::atoms::NOTIFICATION.state().write() = Some(crate::kit::atoms::Notification {

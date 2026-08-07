@@ -514,6 +514,7 @@ impl CurrentTurn {
                             .push_back(TuiRenderUnit::TuiAssistantBubble(TuiAssistantBubble {
                                 text: text_slice.to_string(),
                                 reasoning,
+                                preformatted: false,
                                 content_hash,
                             }));
                     }
@@ -604,6 +605,7 @@ impl CurrentTurn {
                 let bubble = TuiRenderUnit::TuiAssistantBubble(TuiAssistantBubble {
                     text: text_slice.to_string(),
                     reasoning,
+                    preformatted: false,
                     content_hash,
                 });
                 if self.cached_view_models.len() <= trailing_idx {
@@ -959,6 +961,12 @@ pub enum AcpEventData {
         text: String,
         reasoning: Option<String>,
     },
+
+    /// TUI 内部事件：`!cmd` 本地 shell 命令输出气泡追加到 committed。
+    /// 与 [`CommittedAssistantText`] 的区别：文本**不经 markdown 渲染**
+    /// （preformatted）——shell 输出的单换行不会被 CommonMark soft-break
+    /// 折叠成空格。不经 LLM、不进入 session history。
+    CommittedShellText { text: String },
 
     /// replay 工具调用开始——直接写入 committed 的 TuiToolCard（is_running=true）。
     ReplayToolStarted {

@@ -711,6 +711,12 @@ paste-truncated = Paste truncated to { $max } characters
 submit-blocked = Request in progress, try again later
 export-success = Exported messages to: { $path }
 export-fail = Failed to export messages: { $error }
+
+# ---- Shell Command (!cmd) ----
+shell-exit-code = [exit code: { $code }]
+shell-spawn-error = Failed to run shell command: { $error }
+shell-timeout = Shell command timed out and was killed
+shell-truncated = [output truncated, showing last { $max } characters]
 cancel-request-sent = Cancel request sent
 bg-task-notify-completed = [✓] { $name } completed ({ $duration }s)
 bg-task-notify-failed = [✗] { $name } failed ({ $duration }s)

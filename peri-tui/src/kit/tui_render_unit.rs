@@ -207,6 +207,11 @@ pub struct TuiAssistantBubble {
     pub text: String,
     /// Optional reasoning / thinking block (Anthropic extended thinking etc.).
     pub reasoning: Option<TuiReasoningBlock>,
+    /// 结构标志：文本为 preformatted（如 `!cmd` shell 输出），渲染时**不经
+    /// markdown**，按原始换行分行。不参与 content_hash——shell 气泡只追加到
+    /// committed、不进 history/rewind，不会在缓存 slot 上与同文本 markdown
+    /// 气泡复用（见 message_area/render.rs vm_to_lines_cached）。
+    pub preformatted: bool,
     /// 内容哈希——rebuild 时用于检测是否需重新渲染
     pub content_hash: u64,
 }
@@ -234,7 +239,7 @@ impl TuiAssistantBubble {
     }
 }
 
-tui_impl_partial_eq!(TuiAssistantBubble: text, reasoning);
+tui_impl_partial_eq!(TuiAssistantBubble: text, reasoning, preformatted);
 
 /// Tool invocation card -- name, summaries, optional diff.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]

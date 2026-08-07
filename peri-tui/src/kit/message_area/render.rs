@@ -186,6 +186,22 @@ pub(super) fn vm_to_lines_cached(
                 lines.extend(render_reasoning_block(reasoning, width));
             }
 
+            // Preformatted（`!cmd` shell 输出）：按原始换行分行，不经 markdown——
+            // ratatui-kit-markdown 的 CommonMark soft-break 会把单换行折叠成空格
+            // （parser.rs Event::SoftBreak → Span::raw(" ")），破坏 ls -l 等逐行输出。
+            if data.preformatted {
+                if !data.text.is_empty() {
+                    // 去除尾部换行（与 markdown 路径 trim_trailing_blanks 口径一致），
+                    // 保留输出内部的空行（echo;echo 的分隔行）。
+                    let trimmed = data.text.trim_end_matches('\n');
+                    for line in trimmed.split('\n') {
+                        lines.push(Line::raw(line.to_string()));
+                    }
+                }
+                // preformatted 不渲染 md 复制按钮（按钮语义是复制 markdown 源文本）
+                return (lines, None);
+            }
+
             // Markdown 文本
             if !data.text.is_empty() {
                 let theme_guard = peri_theme::atoms::THEME_ATOM.state();

@@ -126,6 +126,7 @@ pub(super) fn handle_rewind_completed(state: &mut BridgeState, messages_json: &s
                             crate::kit::tui_render_unit::TuiAssistantBubble {
                                 text,
                                 reasoning: None,
+                                preformatted: false,
                                 content_hash,
                             },
                         ));

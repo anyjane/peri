@@ -16,18 +16,21 @@ fn test_vm_to_lines_all_variants_width_1() {
     let empty_bubble = TuiRenderUnit::TuiAssistantBubble(TuiAssistantBubble {
         text: String::new(),
         reasoning: None,
+        preformatted: false,
         content_hash: 42,
     });
 
     let text_bubble = TuiRenderUnit::TuiAssistantBubble(TuiAssistantBubble {
         text: "hello world\n测试内容".to_string(),
         reasoning: None,
+        preformatted: false,
         content_hash: 43,
     });
 
     let table_bubble = TuiRenderUnit::TuiAssistantBubble(TuiAssistantBubble {
         text: "| col1 | col2 |\n|------|------|\n| a    | b    |\n| c    | d    |".to_string(),
         reasoning: None,
+        preformatted: false,
         content_hash: 44,
     });
 
@@ -122,6 +125,7 @@ fn test_empty_assistant_bubble_returns_zero_lines() {
     let vm = TuiRenderUnit::TuiAssistantBubble(TuiAssistantBubble {
         text: String::new(),
         reasoning: None,
+        preformatted: false,
         content_hash: 1,
     });
     let lines = vm_to_lines(&vm, 80);
@@ -190,6 +194,7 @@ fn test_reasoning_truncate_no_wrap() {
     let vm = TuiRenderUnit::TuiAssistantBubble(TuiAssistantBubble {
         text: String::new(),
         reasoning: Some(reasoning),
+        preformatted: false,
         content_hash: 1,
     });
 
@@ -469,6 +474,7 @@ fn assistant_bubble_with_text(text: &str, hash: u64) -> TuiRenderUnit {
     TuiRenderUnit::TuiAssistantBubble(TuiAssistantBubble {
         text: text.to_string(),
         reasoning: None,
+        preformatted: false,
         content_hash: hash,
     })
 }
@@ -582,4 +588,57 @@ fn test_copy_button_hidden_for_short_text() {
             .collect();
         assert!(!rendered.contains("Copy"), "≤200 字符不应渲染按钮行");
     }
+}
+
+// ── preformatted（`!cmd` shell 输出）── ────────────────────────────────
+
+/// preformatted 气泡：按原始换行分行，不经 markdown（soft-break 折叠单换行的
+/// 回归防护——`ls -l` 等逐行输出必须在 TUI 中原样呈现）。
+#[test]
+fn test_preformatted_bubble_preserves_newlines() {
+    let vm = TuiRenderUnit::TuiAssistantBubble(TuiAssistantBubble {
+        text: "total 12\n-rw-r--r-- 1 abc abc 10 file1\ndrwxr-xr-x 2 abc abc 40 dir1\n".to_string(),
+        reasoning: None,
+        preformatted: true,
+        content_hash: 7,
+    });
+    let lines = vm_to_lines(&vm, 80);
+    assert_eq!(lines.len(), 3, "三行 shell 输出 → 三行（尾部换行被裁剪）");
+    let joined: Vec<String> = lines
+        .iter()
+        .map(|l| l.spans.iter().map(|s| s.content.as_ref()).collect::<String>())
+        .collect();
+    assert_eq!(joined[0], "total 12");
+    assert_eq!(joined[1], "-rw-r--r-- 1 abc abc 10 file1");
+    assert_eq!(joined[2], "drwxr-xr-x 2 abc abc 40 dir1");
+}
+
+/// preformatted 气泡保留内部空行（echo; echo 的分隔行），仅裁剪尾部空行。
+#[test]
+fn test_preformatted_bubble_keeps_internal_blank_lines() {
+    let vm = TuiRenderUnit::TuiAssistantBubble(TuiAssistantBubble {
+        text: "a\n\nb\n\n".to_string(),
+        reasoning: None,
+        preformatted: true,
+        content_hash: 8,
+    });
+    let lines = vm_to_lines(&vm, 80);
+    assert_eq!(lines.len(), 3, "a + 空行 + b（尾部空行裁剪）");
+    assert!(lines[1].spans.is_empty(), "中间行为空行");
+}
+
+/// preformatted 气泡不渲染 md 复制按钮（按钮语义是复制 markdown 源文本）。
+#[test]
+fn test_preformatted_bubble_no_copy_button() {
+    crate::i18n::init(Some("en"));
+    let vm = TuiRenderUnit::TuiAssistantBubble(TuiAssistantBubble {
+        text: "x".repeat(401),
+        reasoning: None,
+        preformatted: true,
+        content_hash: 9,
+    });
+    let mut cache = crate::kit::markdown::MarkdownRenderCache::default();
+    let (lines, btn) = super::vm_to_lines_cached(&vm, 80, &mut cache, true);
+    assert!(btn.is_none(), "preformatted 不应有 md 复制按钮");
+    assert_eq!(lines.len(), 1);
 }

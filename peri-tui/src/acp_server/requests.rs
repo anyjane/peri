@@ -1259,6 +1259,30 @@ pub(crate) async fn handle_request(
     }
 }
 
+/// `peri/shell`：web 客户端 `!cmd` 本地 shell 执行（与 TUI `!` 命令语义一致）。
+///
+/// 由 `run_acp_server` spawn 调用（可阻塞至 SHELL_COMMAND_TIMEOUT=60s），
+/// 因此**不持有 sessions 锁、不创建会话、不经 agent/LLM**。返回 `{ "text": ... }`，
+/// 由客户端渲染为 assistant 气泡。空 `cmd` 返回 `-32602`。
+pub(crate) async fn handle_shell_request(params: &Value) -> Result<Value, AcpError> {
+    let cmd = params
+        .get("cmd")
+        .and_then(|v| v.as_str())
+        .unwrap_or("")
+        .trim()
+        .to_string();
+    if cmd.is_empty() {
+        return Err(AcpError::new(-32602, "peri/shell: missing `cmd`"));
+    }
+    let cwd = params
+        .get("cwd")
+        .and_then(|v| v.as_str())
+        .unwrap_or(".")
+        .to_string();
+    let outcome = crate::kit::submit_consumer::run_shell_command(&cwd, &cmd).await;
+    Ok(serde_json::json!({ "text": outcome.text }))
+}
+
 /// Adapts `&dyn AcpTransport` into a `ReplaySender` for the TUI path.
 struct TuiReplaySender<'a> {
     transport: &'a dyn peri_acp::transport::AcpTransport,

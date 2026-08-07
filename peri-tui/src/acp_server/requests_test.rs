@@ -793,3 +793,28 @@ async fn test_session_new_web模式强制活跃目录() {
     let t = threads.iter().find(|t| t.id == sid).unwrap();
     assert_eq!(t.cwd, "/fake/active/dir", "web 模式应忽略前端 cwd 参数");
 }
+
+/// peri/shell：`!cmd` 本地 shell 执行——stdout 经 `text` 返回，不涉及会话/LLM。
+#[tokio::test]
+async fn test_handle_shell_request_captures_stdout() {
+    let result = handle_shell_request(&json!({ "cmd": "echo peri-web-shell" })).await;
+    let value = result.expect("shell 执行应成功");
+    assert_eq!(value["text"].as_str().unwrap(), "peri-web-shell\n");
+}
+
+/// peri/shell：空 `cmd` 应返回 -32602 错误。
+#[tokio::test]
+async fn test_handle_shell_request_rejects_empty_cmd() {
+    let result = handle_shell_request(&json!({ "cmd": "   " })).await;
+    assert!(result.is_err());
+    assert_eq!(result.unwrap_err().code, -32602);
+}
+
+/// peri/shell：非零退出码在 `text` 内呈现（带退出码后缀），不返回 Err。
+#[tokio::test]
+async fn test_handle_shell_request_reports_nonzero_exit() {
+    let result = handle_shell_request(&json!({ "cmd": "exit 3" })).await;
+    let value = result.expect("非零退出码不应返回 Err");
+    let text = value["text"].as_str().unwrap();
+    assert!(text.contains("3"), "退出码 3 应呈现在气泡文本中: {text}");
+}

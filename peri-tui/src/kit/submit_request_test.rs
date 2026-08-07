@@ -33,6 +33,29 @@ fn test_parse_submit_request_treats_unknown_slash_as_agent_text() {
 }
 
 #[test]
+fn test_parse_submit_request_treats_bang_as_shell_command() {
+    assert_eq!(
+        parse_submit_request("!ls"),
+        Some(SubmitRequest::ShellCommand("ls".to_string()))
+    );
+    // 管道、分号等整条脚本语义保留
+    assert_eq!(
+        parse_submit_request("!ls -la | head -5"),
+        Some(SubmitRequest::ShellCommand(
+            "ls -la | head -5".to_string()
+        ))
+    );
+    // `!` 后的空白被 trim；开头空白也被 trim
+    assert_eq!(
+        parse_submit_request("  !  git status  "),
+        Some(SubmitRequest::ShellCommand("git status".to_string()))
+    );
+    // 单独的 `!`（或 `!` 后仅空白）是退化输入，忽略
+    assert_eq!(parse_submit_request("!"), None);
+    assert_eq!(parse_submit_request("!   "), None);
+}
+
+#[test]
 fn test_parse_submit_request_opens_model_panel() {
     assert_eq!(
         parse_submit_request("/model"),

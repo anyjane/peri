@@ -229,6 +229,7 @@ fn event_kind_short(event: &AcpEventData) -> &'static str {
         LocalUserBubble { .. } => "LocalUserBubble",
         BgCallbackBubble { .. } => "BgCallbackBubble",
         CommittedAssistantText { .. } => "CommittedAssistantText",
+        CommittedShellText { .. } => "CommittedShellText",
         ReplayToolStarted { .. } => "ReplayToolStarted",
         ReplayToolEnded { .. } => "ReplayToolEnded",
         ToolCount(_) => "ToolCount",
