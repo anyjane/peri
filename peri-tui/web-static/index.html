@@ -203,6 +203,19 @@
             #confirm-box .box { background: var(--panel); border: 1px solid var(--border); border-radius: 8px;
                                 padding: 16px; min-width: 320px; }
             #confirm-box .box .acts { display: flex; justify-content: flex-end; gap: 8px; margin-top: 12px; }
+            #dir-box { position: fixed; inset: 0; background: rgba(0,0,0,0.5); display: none;
+                       align-items: center; justify-content: center; z-index: 105; }
+            #dir-box .box { background: var(--panel); border: 1px solid var(--border); border-radius: 8px;
+                            padding: 16px; width: 480px; max-width: 90vw; }
+            #dir-box .dir-row { display: flex; gap: 8px; margin-bottom: 8px; }
+            #dir-box #dir-path { flex: 1; background: var(--panel2); color: var(--fg);
+                                 border: 1px solid var(--border); border-radius: 4px; padding: 6px 8px; }
+            #dir-box #dir-list { max-height: 300px; overflow: auto; border: 1px solid var(--border);
+                                 border-radius: 4px; padding: 4px; margin-bottom: 12px; }
+            #dir-box .dnode { padding: 5px 8px; border-radius: 4px; cursor: pointer;
+                              display: flex; align-items: center; gap: 6px; }
+            #dir-box .dnode:hover { background: var(--panel2); }
+            #dir-box .dnode .ic { width: 16px; text-align: center; opacity: .7; }
             /* ── AskUser / 权限审批模态框（服务端 request_permission / elicitation/create 请求）── */
             #ask-box { position: fixed; inset: 0; background: rgba(0,0,0,0.5); display: none;
                        align-items: center; justify-content: center; z-index: 110; }
@@ -236,6 +249,7 @@
                 </div>
                 <div id="workspace-bar">
                     <select id="workspace-select" title="工作区"></select>
+                    <button class="btn" id="btn-open-dir" title="打开其他目录并在其中运行 peri">打开目录</button>
                 </div>
                 <input type="text" id="session-search" placeholder="搜索会话…" />
                 <div id="session-list"></div>
@@ -319,6 +333,16 @@
             <div id="confirm-text"></div>
             <div class="acts"><button class="btn" id="confirm-no">取消</button>
             <button class="btn danger" id="confirm-yes">确认</button></div>
+        </div></div>
+        <div id="dir-box"><div class="box">
+            <div style="font-weight:600;margin-bottom:10px">打开目录</div>
+            <div class="dir-row">
+                <input type="text" id="dir-path" placeholder="/绝对/路径或相对当前目录" />
+                <button class="btn" id="dir-parent" title="上级目录">..</button>
+                <button class="btn primary" id="dir-open">打开</button>
+            </div>
+            <div id="dir-list"></div>
+            <div class="acts"><button class="btn" id="dir-cancel">取消</button></div>
         </div></div>
         <div id="ask-box"><div class="box">
             <div class="ask-title" id="ask-title"></div>
@@ -696,6 +720,69 @@
                 `<option value="${esc(w.cwd)}" ${w.cwd === State.currentCwd ? "selected" : ""}>` +
                 `${esc(w.cwd)} (${w.session_count})</option>`).join("");
             sel.innerHTML = `<option value="." ${!cur ? "selected" : ""}>当前目录</option>` + opts;
+        }
+
+        // ═══════════════ 目录导航 / 工作区切换 ═══════════════
+        const DirNav = { current: null, parent: null, dirs: [] };
+
+        async function openDirPanel() {
+            $("dir-box").style.display = "flex";
+            // 初始以当前活跃目录为 base；"./" 时省略 path（服务端返回活跃目录）
+            const path = State.currentCwd && State.currentCwd !== "." ? State.currentCwd : null;
+            await navDir(path);
+        }
+
+        async function navDir(path) {
+            try {
+                const res = await Acp.rpc(
+                    "workspace/list_dirs",
+                    path ? { path } : {},
+                    "workspace/list_dirs");
+                DirNav.current = res.current;
+                DirNav.parent = res.parent || null;
+                DirNav.dirs = res.dirs || [];
+                renderDirList();
+            } catch (e) {
+                toast("目录列举失败: " + (e.message || JSON.stringify(e)));
+            }
+        }
+
+        function renderDirList() {
+            $("dir-path").value = DirNav.current || "";
+            const list = $("dir-list");
+            list.innerHTML = "";
+            const add = (label, ic, fn) => {
+                const d = document.createElement("div");
+                d.className = "dnode";
+                d.innerHTML = `<span class="ic">${ic}</span><span>${esc(label)}</span>`;
+                d.onclick = fn;
+                list.appendChild(d);
+            };
+            if (DirNav.parent) add(".. / " + DirNav.parent, "↰", () => navDir(DirNav.parent));
+            DirNav.dirs.forEach((d) => add(d.name, "▸", () => navDir(d.path)));
+            if (!DirNav.parent && DirNav.dirs.length === 0) add("（空目录）", "·", () => {});
+        }
+
+        async function confirmOpenDir() {
+            const cwd = $("dir-path").value.trim();
+            if (!cwd) { toast("请输入目录路径"); return; }
+            try {
+                const res = await Acp.rpc("workspace/open", { cwd }, "workspace/open");
+                if (res && res.ok) {
+                    $("dir-box").style.display = "none";
+                    State.currentCwd = res.cwd;
+                    // 切换目录后旧会话不再有效：清空当前会话，重连后 onOpen 拉新列表
+                    State.currentId = null;
+                    // 触发重连：服务端已换新 config，onclose 的 3s 自动重连为兜底，
+                    // 这里立即重连（connect 内会清掉自动重连定时器）
+                    Acp.ws.close();
+                    Acp.connect();
+                } else {
+                    toast("切换失败: " + JSON.stringify(res));
+                }
+            } catch (e) {
+                toast("切换失败: " + (e.message || JSON.stringify(e)));
+            }
         }
 
         // 会话是否有效：有消息的会话才展示。空会话（无标题、messageCount=0）是
@@ -1631,6 +1718,13 @@
                 State.currentCwd = $("workspace-select").value || ".";
                 refreshFileTree();
             };
+            $("btn-open-dir").onclick = openDirPanel;
+            $("dir-cancel").onclick = () => { $("dir-box").style.display = "none"; };
+            $("dir-open").onclick = confirmOpenDir;
+            $("dir-parent").onclick = () => { if (DirNav.parent) navDir(DirNav.parent); };
+            $("dir-path").addEventListener("keydown", (e) => {
+                if (e.key === "Enter") { e.preventDefault(); confirmOpenDir(); }
+            });
             $("file-search").oninput = async () => {
                 const q = $("file-search").value.trim();
                 if (!q) { refreshFileTree(); return; }
