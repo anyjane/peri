@@ -412,9 +412,23 @@ pub async fn run_acp_server(
                         }
                     });
                 } else {
-                    let mut sessions = sessions.lock().await;
-                    let result =
-                        handle_request(&method, &params, &cfg, &mut sessions, &transport).await;
+                    let result = if method == "workspace/open" {
+                        // workspace/open 的 switcher 实现会调用 cancel_all_inflight()
+                        // （需取 sessions 锁），而本 else 分支持有同一把锁 → 死锁。
+                        // 该 handler 不使用 sessions，脱离锁分发（switcher 内部自持
+                        // acp_config 槽位锁，与外层 registry 锁无交集）。
+                        handle_request(
+                            &method,
+                            &params,
+                            &cfg,
+                            &mut std::collections::HashMap::new(),
+                            &transport,
+                        )
+                        .await
+                    } else {
+                        let mut sessions = sessions.lock().await;
+                        handle_request(&method, &params, &cfg, &mut sessions, &transport).await
+                    };
                     let _ = transport.send_response(id, result).await;
                 }
             }

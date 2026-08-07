@@ -225,6 +225,53 @@ pub struct WebServerState {
     pub ws_ping_interval: std::time::Duration,
     /// PTY 状态（复用 peri-web-pty 的 /ws/pty）。
     pub pty: peri_web_pty::session_state::SessionState,
+    /// 工作区切换代数：每次 workspace/open 切换 +1。
+    /// 连接断开归还 config 时若代数已变 → 说明发生过切换 → 不归还（防 clobber）。
+    pub workspace_gen: Arc<std::sync::atomic::AtomicU64>,
+}
+
+/// Web 层工作区切换实现：校验 → 取消在途 → 重建 config → 写回槽位。
+struct WebWorkspaceSwitcher {
+    state: WebServerState,
+}
+
+#[async_trait::async_trait]
+impl crate::acp_server::WorkspaceSwitch for WebWorkspaceSwitcher {
+    async fn switch(&self, cwd: &str) -> Result<serde_json::Value, AcpError> {
+        // 1) 校验：目录必须存在且为目录
+        let path = std::path::Path::new(cwd);
+        let canonical = path
+            .canonicalize()
+            .map_err(|_| AcpError::new(-32602, format!("directory not found: {cwd}")))?;
+        if !canonical.is_dir() {
+            return Err(AcpError::new(
+                -32602,
+                format!("not a directory: {cwd}"),
+            ));
+        }
+        let canonical_str = canonical.to_string_lossy().to_string();
+
+        // 2) 协作式取消在途 prompt（复用 takeover 逻辑）
+        let cancelled = self.state.registry.cancel_all_inflight().await;
+        tracing::info!(cwd = %canonical_str, cancelled, "workspace/open: cancelling in-flight prompts");
+
+        // 3) 重建运行时
+        let mut new_config = crate::acp_stdio::build_web_acp_config(canonical_str.clone())
+            .await
+            .map_err(|e| AcpError::new(-32603, format!("workspace init failed: {e}")))?;
+
+        // 4) 新 config 也要带上切换能力与活跃目录（web 专属）
+        new_config.workspace_switch = Some(Arc::new(WebWorkspaceSwitcher {
+            state: self.state.clone(),
+        }));
+        new_config.active_cwd = canonical_str.clone();
+
+        // 5) 写回槽位；代数 +1 使旧连接断开时不再归还旧 config
+        *self.state.acp_config.lock().await = Some(new_config);
+        self.state.workspace_gen.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+
+        Ok(serde_json::json!({ "ok": true, "cwd": canonical_str, "reconnect": true }))
+    }
 }
 
 /// GET / —— 嵌入的 SPA 入口（Phase 1 骨架，全量前端后续步骤落地）。
@@ -253,6 +300,7 @@ async fn handle_ws_acp(
 }
 
 async fn run_acp_ws(socket: WebSocket, state: WebServerState, takeover: bool) {
+    let gen_at_connect = state.workspace_gen.load(std::sync::atomic::Ordering::SeqCst);
     // 注意：不能把 `state.acp_config.lock().await.take()` 直接作为 match 待决项——
     // 其临时 MutexGuard 会存活到整个 match 表达式结束，导致 takeover 分支的
     // 轮询循环死锁（重入同一把锁）。先绑定到局部变量，guard 在 let 语句结束即释放。
@@ -331,8 +379,19 @@ async fn run_acp_ws(socket: WebSocket, state: WebServerState, takeover: bool) {
         }
     }
     // 归还单连接槽位：连接断开（刷新/断线/被接管）后归还配置，前端 3s 自动重连可恢复。
-    // 若不归还，首次连接一旦结束，后续连接永远命中 busy，页面永久"已断开"。
-    *state.acp_config.lock().await = Some(config);
+    // 仅当 ①槽位为空 且 ②本连接生命周期内未发生 workspace/open 切换（代数未变）
+    // 时才归还——否则会覆盖 workspace/open 刚写入的新 config（clobber）。
+    {
+        let mut slot = state.acp_config.lock().await;
+        if slot.is_none()
+            && state
+                .workspace_gen
+                .load(std::sync::atomic::Ordering::SeqCst)
+                == gen_at_connect
+        {
+            *slot = Some(config);
+        }
+    }
 }
 
 /// 启动 Web 客户端服务（`peri web --client`）。
@@ -340,15 +399,22 @@ async fn run_acp_ws(socket: WebSocket, state: WebServerState, takeover: bool) {
 /// 复用 stdio 初始化装配 [`AcpServerConfig`]，失败即快速退出（无 provider 时
 /// 与 `peri acp` 行为一致）。
 pub async fn run_web_server(cwd: String, host: String, port: u16) -> anyhow::Result<()> {
-    let acp_config = crate::acp_stdio::build_web_acp_config(cwd.clone()).await?;
+    let mut acp_config = crate::acp_stdio::build_web_acp_config(cwd.clone()).await?;
 
     let state = WebServerState {
-        acp_config: Arc::new(tokio::sync::Mutex::new(Some(acp_config))),
+        acp_config: Arc::new(tokio::sync::Mutex::new(None)),
         active_conn: Arc::new(tokio::sync::Mutex::new(None)),
         registry: SessionRegistry::default(),
         ws_ping_interval: WS_PING_INTERVAL,
-        pty: peri_web_pty::session_state::SessionState::new(Some(cwd), None),
+        pty: peri_web_pty::session_state::SessionState::new(Some(cwd.clone()), None),
+        workspace_gen: Arc::new(std::sync::atomic::AtomicU64::new(0)),
     };
+
+    // 装配 web 层切换能力（switcher 持有 state 克隆；重建的新 config 同样带 switcher）
+    acp_config.workspace_switch = Some(Arc::new(WebWorkspaceSwitcher {
+        state: state.clone(),
+    }));
+    *state.acp_config.lock().await = Some(acp_config);
 
     // /ws/pty 复用 peri-web-pty 的既有 handler（多分屏/UTF-8 残字节缓冲已解决）
     let pty_router = Router::new()
@@ -565,6 +631,7 @@ mod tests {
             registry: SessionRegistry::default(),
             ws_ping_interval: WS_PING_INTERVAL,
             pty: peri_web_pty::session_state::SessionState::new(None, None),
+            workspace_gen: Arc::new(std::sync::atomic::AtomicU64::new(0)),
         };
         let app = Router::new()
             .route("/ws/acp", get(handle_ws_acp))
@@ -613,22 +680,36 @@ mod tests {
         );
     }
 
-    /// 启动测试 axum 服务器（装配对齐 `test_busy_then_takeover`），
-    /// 返回 `(ws_base, state)`。state 供白盒断言（registry 会话状态）。
+    /// 启动测试 axum 服务器（装配对齐 `test_busy_then_takeover`，并装配
+    /// 可切换的工作区：`build_test_acp_config` 基础上替换 config_path 标记切换）。
     async fn spawn_test_server(
         tmp: &tempfile::TempDir,
         ping_interval: std::time::Duration,
         registry: SessionRegistry,
     ) -> (String, WebServerState) {
-        let acp_config = build_test_acp_config(tmp).await;
-
+        let mut acp_config = build_test_acp_config(tmp).await;
+        acp_config.active_cwd = "/tmp".to_string();
+        // 先构造 state 占位（switcher 需要 state），再回填 workspace_switch
         let state = WebServerState {
             acp_config: Arc::new(tokio::sync::Mutex::new(Some(acp_config))),
             active_conn: Arc::new(tokio::sync::Mutex::new(None)),
             registry,
             ws_ping_interval: ping_interval,
             pty: peri_web_pty::session_state::SessionState::new(None, None),
+            workspace_gen: Arc::new(std::sync::atomic::AtomicU64::new(0)),
         };
+        // 装配可切换的测试配置：workspace/open 切换时重建为轻量 config 并标记 config_path
+        {
+            let mut slot = state.acp_config.lock().await;
+            if let Some(cfg) = slot.as_mut() {
+                let state_for_switch = state.clone();
+                let tmp_path = tmp.path().to_path_buf();
+                cfg.workspace_switch = Some(Arc::new(TestWorkspaceSwitcher {
+                    state: state_for_switch,
+                    tmp_path,
+                }));
+            }
+        }
         let app = Router::new()
             .route("/ws/acp", get(handle_ws_acp))
             .with_state(state.clone());
@@ -641,9 +722,180 @@ mod tests {
         (base, state)
     }
 
+    /// 测试用工作区切换器：与 `WebWorkspaceSwitcher` 逻辑一致，但重建用轻量
+    /// `build_test_acp_config_at`（不依赖真实 provider/MCP），并以 config_path
+    /// 标记切换后的新 config（供测试断言）。
+    struct TestWorkspaceSwitcher {
+        state: WebServerState,
+        tmp_path: std::path::PathBuf,
+    }
+
+    #[async_trait::async_trait]
+    impl crate::acp_server::WorkspaceSwitch for TestWorkspaceSwitcher {
+        async fn switch(&self, cwd: &str) -> Result<serde_json::Value, AcpError> {
+            let path = std::path::Path::new(cwd);
+            let canonical = path
+                .canonicalize()
+                .map_err(|_| AcpError::new(-32602, format!("directory not found: {cwd}")))?;
+            if !canonical.is_dir() {
+                return Err(AcpError::new(-32602, format!("not a directory: {cwd}")));
+            }
+            let canonical_str = canonical.to_string_lossy().to_string();
+
+            self.state.registry.cancel_all_inflight().await;
+
+            // 切换后的线程库目录：固定复用 tmp_path/switched_threads（持久存活，
+            // 避免 TempDir 被 Drop 导致 FilesystemThreadStore 失效）
+            let switched_base = self.tmp_path.join("switched");
+            std::fs::create_dir_all(&switched_base).unwrap();
+            let mut new_config = build_test_acp_config_at(&switched_base).await;
+            new_config.config_path = self.tmp_path.join("switched_test_config.json");
+            new_config.active_cwd = canonical_str.clone();
+            new_config.workspace_switch = Some(Arc::new(TestWorkspaceSwitcher {
+                state: self.state.clone(),
+                tmp_path: self.tmp_path.clone(),
+            }));
+
+            *self.state.acp_config.lock().await = Some(new_config);
+            self.state
+                .workspace_gen
+                .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+
+            Ok(serde_json::json!({ "ok": true, "cwd": canonical_str, "reconnect": true }))
+        }
+    }
+
+    /// workspace/open 切换目录：响应 ok+reconnect，重连后新 config 生效；
+    /// 旧连接断开不得用旧 config 覆盖槽位（clobber 防护）。
+    #[tokio::test]
+    async fn test_workspace_open_切换目录并防clobber() {
+        let tmp = tempfile::TempDir::new().unwrap();
+        let sub = tmp.path().join("switched");
+        std::fs::create_dir_all(&sub).unwrap();
+
+        let (base, state) = spawn_test_server(
+            &tmp,
+            WS_PING_INTERVAL,
+            SessionRegistry::default(),
+        )
+        .await;
+
+        // 1) 客户端 A 连接
+        let (mut ws_a, _) = tokio_tungstenite::connect_async(&base).await.unwrap();
+
+        // 2) workspace/open → 切换
+        let open_resp = tokio::time::timeout(
+            std::time::Duration::from_secs(10),
+            ws_send_rpc(
+                &mut ws_a,
+                "workspace/open",
+                serde_json::json!({ "cwd": sub.to_string_lossy().to_string() }),
+            ),
+        )
+        .await
+        .expect("workspace/open 应得到响应（10s 内）");
+        assert_eq!(open_resp["result"]["ok"], true);
+        assert_eq!(open_resp["result"]["reconnect"], true);
+
+        // 3) 槽位已写入新 config（config_path 指向切换后路径，见 Step 3 的测试重建 fn）
+        let slot = state.acp_config.lock().await.clone();
+        assert!(
+            slot.as_ref()
+                .map(|c| c.config_path.ends_with("switched_test_config.json"))
+                .unwrap_or(false),
+            "切换后槽位应持有新 config"
+        );
+
+        // 4) 断开 A → 归还逻辑不得用旧 config 覆盖槽位
+        drop(ws_a);
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        loop {
+            let still_new = state
+                .acp_config
+                .lock()
+                .await
+                .as_ref()
+                .map(|c| c.config_path.ends_with("switched_test_config.json"))
+                .unwrap_or(false);
+            if still_new {
+                break;
+            }
+            assert!(
+                std::time::Instant::now() < deadline,
+                "A 断开后槽位应仍持有新 config（未被旧 config clobber）"
+            );
+            tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+        }
+
+        // 5) 客户端 B 重连：新 config 下 session/list 正常
+        let (mut ws_b, _) = tokio_tungstenite::connect_async(&base).await.unwrap();
+        let list = tokio::time::timeout(
+            std::time::Duration::from_secs(10),
+            ws_send_rpc(&mut ws_b, "session/list", serde_json::json!({ "includeHidden": true })),
+        )
+        .await
+        .expect("重连后 session/list 应得到响应");
+        assert!(list["result"].is_object());
+    }
+
+    /// workspace/open 目录不存在 → 错误，槽位不变，连接不关闭。
+    #[tokio::test]
+    async fn test_workspace_open_目录不存在报错() {
+        let tmp = tempfile::TempDir::new().unwrap();
+        let (base, state) = spawn_test_server(
+            &tmp,
+            WS_PING_INTERVAL,
+            SessionRegistry::default(),
+        )
+        .await;
+
+        let (mut ws, _) = tokio_tungstenite::connect_async(&base).await.unwrap();
+        let resp = tokio::time::timeout(
+            std::time::Duration::from_secs(10),
+            ws_send_rpc(
+                &mut ws,
+                "workspace/open",
+                serde_json::json!({ "cwd": "/definitely/not/a/real/dir-xyz" }),
+            ),
+        )
+        .await
+        .expect("应得到错误响应（10s 内）");
+        assert!(resp["error"].is_object(), "目录不存在应返回错误: {resp}");
+
+        // 切换失败：槽位仍为空（config 在连接建立时被 take 出槽位，web/mod.rs:259；
+        // 若切换成功则会被写回 Some(new config)）——此处应仍为 None。
+        let slot = state.acp_config.lock().await.clone();
+        assert!(
+            slot.is_none(),
+            "切换失败后槽位不应写入新 config（应为 None）"
+        );
+
+        // 连接未关闭：仍可在同一连接上继续 session/list（失败不得断开/重连）
+        let list = tokio::time::timeout(
+            std::time::Duration::from_secs(10),
+            ws_send_rpc(&mut ws, "session/list", serde_json::json!({ "includeHidden": true })),
+        )
+        .await
+        .expect("失败后连接应仍可用（session/list 应得到响应）");
+        assert!(list["result"].is_object());
+
+        // workspace_gen 代数未变（未发生切换）
+        assert_eq!(
+            state.workspace_gen.load(std::sync::atomic::Ordering::SeqCst),
+            0,
+            "切换失败后代数应为 0"
+        );
+    }
+
     /// 构建测试用 `AcpServerConfig`（thread_store 预置 1 个持久化会话）。
     /// 供 HTTP 集成测试与白盒 `run_acp_server` 测试复用。
     async fn build_test_acp_config(tmp: &tempfile::TempDir) -> AcpServerConfig {
+        build_test_acp_config_at(&tmp.path().join("threads")).await
+    }
+
+    /// 底层实现：以指定线程库目录构建测试配置（不预置会话）。
+    /// 供测试 switcher 为切换后的目录重建轻量 config。
+    async fn build_test_acp_config_at(threads_dir: &std::path::Path) -> AcpServerConfig {
         use std::collections::BTreeMap;
         use std::sync::Arc;
 
@@ -652,7 +904,7 @@ mod tests {
         use peri_middlewares::hitl::shared_mode::{PermissionMode, SharedPermissionMode};
 
         let store: Arc<dyn ThreadStore> =
-            Arc::new(FilesystemThreadStore::new(tmp.path().join("threads")));
+            Arc::new(FilesystemThreadStore::new(threads_dir.to_path_buf()));
         let mut meta = ThreadMeta::new("/tmp");
         meta.title = Some("seed-会话".to_string());
         meta.message_count = 1;
@@ -697,7 +949,7 @@ mod tests {
             shared_tools: Arc::new(parking_lot::RwLock::new(BTreeMap::new())),
             thread_store: store,
             langfuse_session: None,
-            config_path: tmp.path().join("test_config.json"),
+            config_path: threads_dir.join("test_config.json"),
             session_manager,
             active_cwd: "/tmp".to_string(),
             workspace_switch: None,
