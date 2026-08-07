@@ -1,3 +1,7 @@
+//! Peri AI Agent 二进制入口。
+
+#![recursion_limit = "256"]
+
 use anyhow::Result;
 use clap::{Parser, Subcommand};
 use peri_tui::acp_stdio::run_acp_stdio;

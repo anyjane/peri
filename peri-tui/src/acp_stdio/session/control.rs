@@ -187,6 +187,52 @@ pub(crate) async fn handle_list_files(
     Ok(Handled::Yes)
 }
 
+/// workspace/list_dirs 核心逻辑：列出目录的直接子目录（目录导航用）。
+///
+/// 经 `UntypedMessage` 注册，仅处理 `workspace/list_dirs`，其余方法透传。
+pub(crate) async fn handle_list_dirs(
+    _ctx: &StdioContext,
+    req: UntypedMessage,
+    responder: Responder<serde_json::Value>,
+) -> Result<Handled<(UntypedMessage, Responder<serde_json::Value>)>, Error> {
+    if req.method() != "workspace/list_dirs" {
+        return Ok(Handled::No {
+            message: (req, responder),
+            retry: false,
+        });
+    }
+
+    let params = req.params();
+    let cwd = params.get("cwd").and_then(|v| v.as_str()).unwrap_or(".");
+    let path = params.get("path").and_then(|v| v.as_str());
+
+    let resp = peri_acp::dispatch::list_dirs(cwd, path)
+        .map_err(|e| Error::internal_error().data(e))?;
+    let _ = responder.respond(resp);
+    Ok(Handled::Yes)
+}
+
+/// workspace/open 核心逻辑：stdio 模式不支持目录切换，返回明确错误。
+///
+/// 经 `UntypedMessage` 注册，仅处理 `workspace/open`，其余方法透传。
+pub(crate) async fn handle_open_workspace(
+    _ctx: &StdioContext,
+    req: UntypedMessage,
+    responder: Responder<serde_json::Value>,
+) -> Result<Handled<(UntypedMessage, Responder<serde_json::Value>)>, Error> {
+    if req.method() != "workspace/open" {
+        return Ok(Handled::No {
+            message: (req, responder),
+            retry: false,
+        });
+    }
+
+    let _ = responder.respond(serde_json::json!({
+        "error": { "code": -32601, "message": "workspace/open not supported in stdio mode" }
+    }));
+    Ok(Handled::Yes)
+}
+
 /// session/read_file 核心逻辑：读取文件内容（支持行范围）。
 ///
 /// 经 `UntypedMessage` 注册，仅处理 `session/read_file`，其余方法透传。

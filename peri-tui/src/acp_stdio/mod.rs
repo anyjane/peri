@@ -255,6 +255,30 @@ pub async fn run_acp_stdio(cwd: String) -> anyhow::Result<()> {
             },
             agent_client_protocol::on_receive_request!(),
         )
+        // ── workspace/list_dirs (custom extension：目录导航) ──
+        .on_receive_request(
+            {
+                let ctx = ctx_clone.clone();
+                async move |req: agent_client_protocol::UntypedMessage,
+                            responder,
+                            _cx: ConnectionTo<Client>| {
+                    session::control::handle_list_dirs(&ctx, req, responder).await
+                }
+            },
+            agent_client_protocol::on_receive_request!(),
+        )
+        // ── workspace/open (custom extension：stdio 不支持，返回明确错误) ──
+        .on_receive_request(
+            {
+                let ctx = ctx_clone.clone();
+                async move |req: agent_client_protocol::UntypedMessage,
+                            responder,
+                            _cx: ConnectionTo<Client>| {
+                    session::control::handle_open_workspace(&ctx, req, responder).await
+                }
+            },
+            agent_client_protocol::on_receive_request!(),
+        )
         // ── session/read_file (custom extension) ──
         .on_receive_request(
             {

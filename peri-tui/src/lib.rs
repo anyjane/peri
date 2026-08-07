@@ -1,5 +1,7 @@
 //! TUI interface for Rust Agent - interactive terminal playground
 
+#![recursion_limit = "256"]
+
 #![allow(
     clippy::if_same_then_else,
     clippy::needless_range_loop,
