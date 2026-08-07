@@ -19,7 +19,7 @@ use crate::acp_server::AcpServerConfig;
 /// langfuse/session_manager），转换为 transport 无关的 [`AcpServerConfig`]，
 /// 供 `run_acp_server` 驱动（WebSocket 传输见 `crate::web`）。
 pub async fn build_web_acp_config(cwd: String) -> anyhow::Result<AcpServerConfig> {
-    let ctx = init::init_stdio_context(cwd).await?;
+    let ctx = init::init_stdio_context(cwd.clone()).await?;
 
     // plugin_hooks = hook_groups 拍平（与 launch.rs 的 flat_hooks 口径一致）
     let plugin_hooks = ctx.hook_groups.iter().flatten().cloned().collect();
@@ -43,6 +43,8 @@ pub async fn build_web_acp_config(cwd: String) -> anyhow::Result<AcpServerConfig
         langfuse_session: ctx.langfuse_session.clone(),
         config_path: crate::config::config_path(),
         session_manager: ctx.session_manager.clone(),
+        active_cwd: cwd,
+        workspace_switch: None, // web 层装配后设置（run_web_server / WorkspaceSwitch 实现内）
     })
 }
 

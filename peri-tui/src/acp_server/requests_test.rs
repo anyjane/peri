@@ -101,6 +101,8 @@ fn make_server_config(
         langfuse_session: None,
         config_path: tmp.path().join("test_config.json"),
         session_manager,
+        active_cwd: "/tmp".to_string(),
+        workspace_switch: None,
     }
 }
 

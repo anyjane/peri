@@ -248,6 +248,8 @@ pub async fn build_app_and_acp(
                 },
                 config_path: config_path(),
                 session_manager,
+                active_cwd: ".".to_string(),
+                workspace_switch: None,
             };
 
             let (client_transport, server_transport) = mpsc_transport_pair();

@@ -554,6 +554,8 @@ mod tests {
             langfuse_session: None,
             config_path: tmp.path().join("test_config.json"),
             session_manager,
+            active_cwd: "/tmp".to_string(),
+            workspace_switch: None,
         };
 
         // ── 启动 axum 服务 ──
@@ -697,6 +699,8 @@ mod tests {
             langfuse_session: None,
             config_path: tmp.path().join("test_config.json"),
             session_manager,
+            active_cwd: "/tmp".to_string(),
+            workspace_switch: None,
         }
     }
 

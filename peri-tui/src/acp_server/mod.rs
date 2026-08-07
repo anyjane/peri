@@ -18,7 +18,7 @@ pub use peri_acp::session::state_builders::{
     apply_profile_effort, apply_thinking_effort, build_config_options, build_mode_state,
     parse_permission_mode,
 };
-use peri_acp::transport::types::IncomingMessage;
+use peri_acp::transport::types::{AcpError, IncomingMessage};
 use peri_agent::{agent::AgentCancellationToken, interaction::ChannelState, messages::BaseMessage};
 use peri_middlewares::prelude::*;
 
@@ -90,6 +90,20 @@ pub struct AcpServerConfig {
     /// 注册/注销与 goal_state 通过 SessionManager 中的 AcpSession 记录管理，
     /// 保证 `run_session_loop` 接收 `Some(session_manager)` 时 cascade cancel 生效。
     pub session_manager: peri_acp::session::SessionManager,
+    /// 当前活跃工作目录（`workspace/list_dirs` 默认基准；TUI/stdio 为启动目录）。
+    pub active_cwd: String,
+    /// Web 模式工作区切换回调（None = TUI/stdio，`workspace/open` 返回不支持）。
+    pub workspace_switch: Option<Arc<dyn WorkspaceSwitch>>,
+}
+
+/// 工作区切换回调：`workspace/open` 请求经 `handle_request` 转发到这里。
+///
+/// Web 层实现：校验目录 → 取消在途 prompt → `build_web_acp_config(new_cwd)`
+/// 重建运行时 → 写入 `WebServerState.acp_config` 槽位 → 返回 `{ok, reconnect}`。
+/// TUI/stdio 不设置（None），`workspace/open` 返回「不支持」错误。
+#[async_trait::async_trait]
+pub trait WorkspaceSwitch: Send + Sync {
+    async fn switch(&self, cwd: &str) -> Result<serde_json::Value, AcpError>;
 }
 
 // ── Main server loop ────────────────────────────────────────────────────────
