@@ -770,9 +770,11 @@
                 const res = await Acp.rpc("workspace/open", { cwd }, "workspace/open");
                 if (res && res.ok) {
                     $("dir-box").style.display = "none";
-                    State.currentCwd = res.cwd;
+                    State.currentCwd = res.cwd || State.currentCwd;
                     // 切换目录后旧会话不再有效：清空当前会话，重连后 onOpen 拉新列表
                     State.currentId = null;
+                    clearMessages();
+                    $("main-title").textContent = "未选择会话";
                     // 触发重连：服务端已换新 config，onclose 的 3s 自动重连为兜底，
                     // 这里立即重连（connect 内会清掉自动重连定时器）
                     Acp.ws.close();

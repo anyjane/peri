@@ -806,9 +806,23 @@ mod tests {
             "切换后槽位应持有新 config"
         );
 
-        // 4) 断开 A → 归还逻辑不得用旧 config 覆盖槽位
+        // 4) 断开 A → 归还逻辑不得用旧 config 覆盖槽位。
+        //    先等 A 的 teardown（active_conn 清空）真正跑完，再断言槽位未被 clobber：
+        //    否则若切换后 config 已在槽位，轮询第一次就 break，测试观察不到归还路径。
         drop(ws_a);
-        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        let teardown_deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        loop {
+            if state.active_conn.lock().await.is_none() {
+                break;
+            }
+            assert!(
+                std::time::Instant::now() < teardown_deadline,
+                "A 的 teardown 应在 5s 内完成（active_conn 清空）"
+            );
+            tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+        }
+
+        let slot_deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
         loop {
             let still_new = state
                 .acp_config
@@ -821,7 +835,7 @@ mod tests {
                 break;
             }
             assert!(
-                std::time::Instant::now() < deadline,
+                std::time::Instant::now() < slot_deadline,
                 "A 断开后槽位应仍持有新 config（未被旧 config clobber）"
             );
             tokio::time::sleep(std::time::Duration::from_millis(50)).await;

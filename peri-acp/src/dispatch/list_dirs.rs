@@ -19,7 +19,7 @@ pub fn list_dirs(cwd: &str, path: Option<&str>) -> Result<serde_json::Value, Str
     };
     let canonical = base
         .canonicalize()
-        .map_err(|_| format!("path not found: {}", path.unwrap_or(".")))?;
+        .map_err(|e| format!("cannot access {}: {e}", path.unwrap_or(".")))?;
     if !canonical.is_dir() {
         return Err(format!("not a directory: {}", canonical.display()));
     }
@@ -121,6 +121,18 @@ mod tests {
     fn test_list_dirs_路径不存在报错() {
         let dir = tempfile::TempDir::new().unwrap();
         let err = list_dirs(dir.path().to_str().unwrap(), Some("nope")).unwrap_err();
-        assert!(err.contains("path not found"));
+        assert!(err.contains("cannot access"), "错误应包含底层原因: {err}");
+        assert!(err.contains("nope"), "错误应指明传入路径: {err}");
+    }
+
+    #[test]
+    fn test_list_dirs_不是目录报错() {
+        let dir = tempfile::TempDir::new().unwrap();
+        let file = dir.path().join("file.txt");
+        fs::write(&file, "hello").unwrap();
+        let file_str = file.to_str().unwrap();
+        let err = list_dirs(dir.path().to_str().unwrap(), Some(file_str)).unwrap_err();
+        assert!(err.contains("not a directory"), "文件路径应报 not a directory: {err}");
+        assert!(err.contains(file_str), "错误应指明传入的文件路径: {err}");
     }
 }

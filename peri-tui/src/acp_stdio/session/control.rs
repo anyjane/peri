@@ -207,7 +207,7 @@ pub(crate) async fn handle_list_dirs(
     let path = params.get("path").and_then(|v| v.as_str());
 
     let resp = peri_acp::dispatch::list_dirs(cwd, path)
-        .map_err(|e| Error::internal_error().data(e))?;
+        .map_err(|e| Error::invalid_request().data(e))?;
     let _ = responder.respond(resp);
     Ok(Handled::Yes)
 }
