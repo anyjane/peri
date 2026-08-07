@@ -22,8 +22,10 @@
             #app.left-collapsed { grid-template-columns: 0px 1fr 6px var(--right-w); }
             #app.right-collapsed { grid-template-columns: 300px 1fr 6px 0px; }
             #app.left-collapsed.right-collapsed { grid-template-columns: 0px 1fr 6px 0px; }
+            /* overflow: hidden —— 折叠（0px 列）时裁剪面板内容，防止其溢出覆盖相邻区域。
+               左栏此前无此规则，left-collapsed 后内容仍溢出到主区，导致"隐藏不生效"。 */
             .panel { background: var(--panel); border-right: 1px solid var(--border); display: flex;
-                     flex-direction: column; min-width: 0; min-height: 0; }
+                     flex-direction: column; min-width: 0; min-height: 0; overflow: hidden; }
             .panel:last-child { border-right: none; }
             /* 右栏与主区之间的拖拽分隔条 */
             #resize-r { position: relative; background: var(--border); cursor: col-resize; }
@@ -186,10 +188,6 @@
             #editor-content .ln .no { color: var(--dim); min-width: 42px; text-align: right; padding-right: 10px;
                                      user-select: none; }
             #editor-content .ln .tx { white-space: pre; }
-            #context-pane { flex: 1; display: none; overflow-y: auto; padding: 10px; }
-            #context-pane .kv { display: flex; justify-content: space-between; padding: 3px 0;
-                                border-bottom: 1px solid var(--border); font-size: 13px; }
-            #context-pane .kv .k { color: var(--dim); }
 
             /* ── 状态栏 ── */
             #statusbar { display: flex; gap: 16px; padding: 4px 12px; background: var(--panel);
@@ -205,6 +203,25 @@
             #confirm-box .box { background: var(--panel); border: 1px solid var(--border); border-radius: 8px;
                                 padding: 16px; min-width: 320px; }
             #confirm-box .box .acts { display: flex; justify-content: flex-end; gap: 8px; margin-top: 12px; }
+            /* ── AskUser / 权限审批模态框（服务端 request_permission / elicitation/create 请求）── */
+            #ask-box { position: fixed; inset: 0; background: rgba(0,0,0,0.5); display: none;
+                       align-items: center; justify-content: center; z-index: 110; }
+            #ask-box .box { background: var(--panel); border: 1px solid var(--border); border-radius: 8px;
+                            padding: 16px; min-width: 380px; max-width: 580px; max-height: 80vh;
+                            overflow-y: auto; }
+            #ask-box .ask-title { font-weight: 600; margin-bottom: 8px; font-size: 14px; }
+            #ask-box .ask-body { font-size: 13px; color: var(--fg); white-space: pre-wrap; word-break: break-word; }
+            #ask-box .ask-body .ask-tool { margin-bottom: 6px; }
+            #ask-box .ask-body pre { background: #0d0d1a; border-radius: 6px; padding: 6px 8px;
+                                     font-family: var(--mono); font-size: 12px; white-space: pre-wrap;
+                                     word-break: break-all; max-height: 160px; overflow-y: auto; margin: 6px 0; }
+            #ask-box .ask-q { margin-top: 10px; }
+            #ask-box .ask-q .qlabel { color: var(--dim); font-size: 12px; margin-bottom: 4px; }
+            #ask-box .ask-q select, #ask-box .ask-q input[type="text"] { width: 100%; }
+            #ask-box .ask-q label.multi { display: flex; gap: 6px; align-items: center; padding: 2px 0;
+                                          cursor: pointer; font-size: 13px; }
+            #ask-box .acts { display: flex; justify-content: flex-end; gap: 8px; margin-top: 14px;
+                             flex-wrap: wrap; }
         </style>
     </head>
     <body>
@@ -254,8 +271,7 @@
                     <div id="input-meta">
                         <select id="model-select" title="模型"></select>
                         <span id="ctx-indicator" title="上下文占用">ctx —</span>
-                        <span id="cache-indicator" title="缓存命中率">cache —</span>
-                        <span id="conn-status"></span>
+                        <span id="conn-status" title="连接状态"></span>
                         <label title="自动展开思考结果（默认展开）">
                             <input type="checkbox" id="chk-expand-thinking" /> 思考展开
                         </label>
@@ -272,7 +288,6 @@
             <div class="panel" id="right">
                 <div id="right-tabs">
                     <div class="tab active" data-pane="files">文件</div>
-                    <div class="tab" data-pane="context">上下文</div>
                     <span class="spacer"></span>
                     <button class="btn" id="btn-collapse-right" title="折叠/展开右栏">»</button>
                 </div>
@@ -289,7 +304,6 @@
                         </div>
                         <div id="editor-content"></div>
                     </div>
-                    <div id="context-pane"></div>
                 </div>
             </div>
         </div>
@@ -298,7 +312,7 @@
             <span id="sb-conn">连接中…</span>
             <span id="sb-model">model —</span>
             <span id="sb-window">ctx window —</span>
-            <span id="sb-tokens">tokens —</span>
+            <span id="sb-cache" title="最近30分钟内最多100次请求的平均缓存命中率">cache —</span>
         </div>
         <div id="toast"></div>
         <div id="confirm-box"><div class="box">
@@ -306,16 +320,33 @@
             <div class="acts"><button class="btn" id="confirm-no">取消</button>
             <button class="btn danger" id="confirm-yes">确认</button></div>
         </div></div>
+        <div id="ask-box"><div class="box">
+            <div class="ask-title" id="ask-title"></div>
+            <div class="ask-body" id="ask-body"></div>
+            <div class="acts" id="ask-acts"></div>
+        </div></div>
 
         <script>
         "use strict";
         // ═══════════════ ACP WebSocket 客户端 ═══════════════
         const Acp = {
             ws: null, nextId: 1, pending: new Map(), notifHandlers: {}, reqHandlers: {},
+            reconnectTimer: null,
             connect() {
+                // 已有连接（连接中/已连接）时不重复建连；接管/手动重连前先清掉自动重连定时器
+                if (this.ws && (this.ws.readyState === 0 || this.ws.readyState === 1)) return;
+                if (this.reconnectTimer) { clearTimeout(this.reconnectTimer); this.reconnectTimer = null; }
                 const proto = location.protocol === "https:" ? "wss://" : "ws://";
-                this.ws = new WebSocket(proto + location.host + "/ws/acp");
-                this.ws.onopen = () => { setConn("已连接", true); this.onOpen && this.onOpen(); };
+                // 强制接管：用户确认后以 ?takeover=1 重连，服务端踢出占用方并移交槽位
+                const takeoverQ = State.takeoverRequested ? "?takeover=1" : "";
+                this.ws = new WebSocket(proto + location.host + "/ws/acp" + takeoverQ);
+                this.ws.onopen = () => {
+                    setConn("已连接", true);
+                    State.occupied = false;
+                    State.takeoverRequested = false;
+                    State.busyPending = false;
+                    this.onOpen && this.onOpen();
+                };
                 this.ws.onclose = () => {
                     setConn("已断开", false);
                     // 拒绝所有在途请求：防止 session/prompt 等 promise 永不 settle，
@@ -328,7 +359,10 @@
                     State.curUser = null; State.curAssistant = null; State.lastAppend = null;
                     renderPromptState();
                     renderInputQueue();
-                    setTimeout(() => this.connect(), 3000);
+                    // 被占用确认框弹出期间暂停自动重连：等用户选择接管/取消后再手动重连
+                    if (!State.busyPending) {
+                        this.reconnectTimer = setTimeout(() => this.connect(), 3000);
+                    }
                 };
                 this.ws.onerror = () => { setConn("连接错误", false); };
                 this.ws.onmessage = (ev) => {
@@ -392,6 +426,9 @@
             $("sb-conn").textContent = text;
             $("sb-conn").className = ok ? "ok" : "bad";
             $("conn-status").textContent = ok ? "●" : "○";
+            // 被占用时连接状态可点击 → 重新发起强制接管
+            $("conn-status").title = State.occupied ? "当前会话被其他客户端占用，点击强制接管" : "";
+            $("conn-status").style.cursor = State.occupied ? "pointer" : "default";
         }
         function confirmBox(text) {
             return new Promise((res) => {
@@ -402,6 +439,161 @@
                 $("confirm-no").onclick = () => done(false);
             });
         }
+
+        // ═══════════════ 多客户端占用（session/busy → 确认 → ?takeover=1 重连）═══════════════
+        // 服务端单连接槽位被其他 Web 客户端占用时，WS 收到 `session/busy` 通知后关闭。
+        // 弹确认框：确认 → 以 ?takeover=1 重连强制接管；取消 → 进入被动"被占用"状态
+        // （不重复弹框，自动重连等待占用方离开），点击连接状态可随时重新发起接管。
+        async function onSessionBusy(params) {
+            if (State.occupied) {
+                // 已取消过接管：不再弹框，仅提示状态；占用方离开后会自动恢复连接
+                setConn("被其他客户端占用", false);
+                return;
+            }
+            State.busyPending = true;
+            setConn("被其他客户端占用", false);
+            const msg = (params && params.message) || "当前 Web 会话已被其他客户端占用";
+            const ok = await confirmBox(`${msg}\n\n是否强制接管（将另一客户端踢出）？`);
+            State.busyPending = false;
+            if (ok) {
+                State.occupied = false;
+                State.takeoverRequested = true;
+            } else {
+                State.occupied = true;
+            }
+            Acp.connect(); // 手动重连：接管（?takeover=1）或普通重连进入被动等待
+        }
+
+        // ═══════════════ AskUser / 权限审批模态框 ═══════════════
+        // 服务端经 ACP transport 发来的 `session/request_permission` / `elicitation/create`
+        // 请求。未注册 handler 前浏览器静默丢弃 → 服务端 30s 超时。注册后弹出模态框，
+        // 让用户真正看到问题并选择，再以协议格式回发 `{id, result}`。
+        const askQueue = [];   // 请求排队：同一时刻只显示一个模态框
+        let askActive = false;
+
+        // inputs: [{key, label, kind: "select"|"multiselect"|"text", options:[{value,label}], defaultValue}]
+        // actions: [{label, value, primary?, danger?}]
+        // resolve({ action: value|null, values: {key: value} })
+        function askModal(title, bodyHtml, inputs, actions) {
+            return new Promise((resolve) => {
+                askQueue.push({ title, bodyHtml, inputs, actions, resolve });
+                pumpAskQueue();
+            });
+        }
+
+        function pumpAskQueue() {
+            if (askActive || !askQueue.length) return;
+            askActive = true;
+            const item = askQueue.shift();
+            const box = $("ask-box");
+            $("ask-title").textContent = item.title;
+            const body = $("ask-body");
+            body.innerHTML = item.bodyHtml || "";
+            // 表单输入区（elicitation 的 schema properties）
+            for (const inp of item.inputs || []) {
+                if (inp.kind === "select") {
+                    const opts = (inp.options || []).map((o) =>
+                        `<option value="${esc(o.value)}" ${o.value === inp.defaultValue ? "selected" : ""}>${esc(o.label)}</option>`).join("");
+                    body.insertAdjacentHTML("beforeend",
+                        `<div class="ask-q"><div class="qlabel">${esc(inp.label)}</div>
+                         <select data-k="${esc(inp.key)}">${opts}</select></div>`);
+                } else if (inp.kind === "multiselect") {
+                    const opts = (inp.options || []).map((o) =>
+                        `<label class="multi"><input type="checkbox" data-multi="${esc(inp.key)}" value="${esc(o.value)}"
+                            ${(inp.defaultValue || []).includes(o.value) ? "checked" : ""} /> ${esc(o.label)}</label>`).join("");
+                    body.insertAdjacentHTML("beforeend",
+                        `<div class="ask-q"><div class="qlabel">${esc(inp.label)}</div>${opts}</div>`);
+                } else {
+                    body.insertAdjacentHTML("beforeend",
+                        `<div class="ask-q"><div class="qlabel">${esc(inp.label)}</div>
+                         <input type="text" data-k="${esc(inp.key)}" value="${esc(inp.defaultValue || "")}" /></div>`);
+                }
+            }
+            const acts = $("ask-acts");
+            acts.innerHTML = "";
+            const done = (action) => {
+                const values = {};
+                body.querySelectorAll("[data-k]").forEach((el) => { values[el.dataset.k] = el.value; });
+                for (const key of new Set(Array.from(body.querySelectorAll("[data-multi]")).map((el) => el.dataset.multi))) {
+                    values[key] = Array.from(body.querySelectorAll(`[data-multi="${key}"]`))
+                        .filter((el) => el.checked).map((el) => el.value);
+                }
+                box.style.display = "none";
+                askActive = false;
+                item.resolve({ action, values });
+                pumpAskQueue();
+            };
+            const cancelBtn = document.createElement("button");
+            cancelBtn.className = "btn";
+            cancelBtn.textContent = "取消";
+            cancelBtn.onclick = () => done(null);
+            acts.appendChild(cancelBtn);
+            for (const a of actions || []) {
+                const btn = document.createElement("button");
+                btn.className = "btn" + (a.primary ? " primary" : "") + (a.danger ? " danger" : "");
+                btn.textContent = a.label;
+                btn.onclick = () => done(a.value);
+                acts.appendChild(btn);
+            }
+            box.style.display = "flex";
+        }
+
+        // 服务端请求：session/request_permission —— 工具调用权限审批
+        function handleRequestPermission(params) {
+            const tc = params.toolCall || {};
+            const toolName = tc.title || "未知工具";
+            const toolId = tc.toolCallId || "";
+            let bodyHtml = `<div class="ask-tool">Agent 请求执行工具：<b>${esc(toolName)}</b>` +
+                (toolId ? ` <span style="color:var(--dim)">(${esc(toolId)})</span>` : "") + "</div>";
+            if (tc.rawInput !== undefined && tc.rawInput !== null) {
+                bodyHtml += `<pre>${esc(prettyJson(tc.rawInput))}</pre>`;
+            }
+            const options = params.options || [];
+            return askModal("请求权限", bodyHtml, [], options.map((o) => ({
+                label: o.name || o.optionId || o.option_id || String(o.optionId),
+                value: o.optionId || o.option_id || "",
+                primary: String(o.kind || "").startsWith("allow"),
+                danger: String(o.kind || "").startsWith("reject"),
+            }))).then(({ action }) =>
+                action ? { outcome: "selected", optionId: action } : { outcome: "cancelled" });
+        }
+
+        // 服务端请求：elicitation/create —— AskUser 结构化提问（wire: 内部标签 mode="form"）
+        function handleElicitationCreate(params) {
+            const schema = (params && params.requestedSchema) || {};
+            const properties = schema.properties || {};
+            const keys = Object.keys(properties);
+            const inputs = keys.map((key) => {
+                const p = properties[key] || {};
+                const label = p.title || key;
+                const options = (p.oneOf || []).map((o) => ({ value: o.const, label: o.title || o.const }));
+                // 多选：items.anyOf（titled）或 items.enum（plain string）两种 wire 形态
+                const multiItems = (p.items && p.items.anyOf) || [];
+                const multiOptions = multiItems.length
+                    ? multiItems.map((o) => ({ value: o.const, label: o.title || o.const }))
+                    : ((p.items && p.items.enum) || []).map((v) => ({ value: v, label: v }));
+                if (p.type === "array" || multiOptions.length) {
+                    return {
+                        key, label,
+                        kind: "multiselect",
+                        options: multiOptions,
+                        defaultValue: p.default || [],
+                    };
+                }
+                if (options.length) return { key, label, kind: "select", options, defaultValue: p.default || options[0] && options[0].value };
+                return { key, label, kind: "text", defaultValue: p.default || "" };
+            });
+            const bodyHtml = params.message ? `<div>${esc(params.message)}</div>` : "";
+            return askModal("问题", bodyHtml, inputs, [
+                { label: "提交", value: "accept", primary: true },
+            ]).then(({ action, values }) => {
+                if (!action) return { action: "cancel" };
+                const content = {};
+                for (const k of keys) content[k] = values[k];
+                return { action: "accept", content };
+            });
+        }
+
         // 轻量 markdown 渲染（代码块/行内代码/粗斜体/标题/列表）
         function md(text) {
             let s = esc(text);
@@ -454,6 +646,9 @@
             curAssistant: null,    // 流式分组：当前累积中的 assistant 消息（text + thought）
             lastAppend: null,      // 最近一次追加的元素/消息，用于判断 chunk 连续性
             tokens: { used: 0, input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
+            // 缓存命中率窗口：按请求累计 {ts, read, write}，取最近 30 分钟内最多 100 次
+            // 请求的平均命中率（webui_requirement.md §3.2）
+            cacheWindow: [],
             replaying: false,
             // 显示偏好（前端本地）：思考结果是否自动展开，默认展开（localStorage 持久化）
             autoExpandThinking: localStorage.getItem("peri.autoExpandThinking") !== "0",
@@ -473,6 +668,10 @@
             prompting: false,           // 当前是否有一条 prompt 在途
             inputQueue: [],             // 排队待发送的输入（按入队顺序）
             cancelRequested: false,     // 已发送 session/cancel（Esc / Ctrl+C / 停止按钮），幂等防重发
+            // 多客户端占用：服务端单连接槽位被其他 Web 客户端持有时的接管流程
+            occupied: false,            // 连接被其他客户端占用（占用方离开、重连成功后复位）
+            takeoverRequested: false,   // 用户已确认强制接管：下次重连携带 ?takeover=1
+            busyPending: false,         // 占用确认框已弹出，等待用户决策期间暂停自动重连
         };
 
         // ═══════════════ 会话侧栏 ═══════════════
@@ -563,8 +762,18 @@
                     else if (act === "show") setSessionHidden(sid, false);
                     return;
                 }
-                loadSession(sid, sessEl.dataset.cwd);
+                // 单击切换会话：弹出确认框，用户确认后才加载（同会话点击无操作）
+                const title = (sessEl.querySelector(".t") || {}).textContent || sid;
+                confirmSwitchSession(sid, sessEl.dataset.cwd, title);
             };
+        }
+
+        // 切换会话前确认（issue：切换太随意）。自动重连恢复等内部 loadSession 调用不经过此处。
+        async function confirmSwitchSession(sid, cwd, title) {
+            if (sid === State.currentId) return;
+            const ok = await confirmBox(`切换到会话「${title}」？`);
+            if (!ok) return;
+            await loadSession(sid, cwd);
         }
 
         // 会话隐藏/显示（后端持久化 hidden 标记）
@@ -609,6 +818,7 @@
                 const sessInfo = State.sessions.find((s) => s.sessionId === sid);
                 $("main-title").textContent = (sessInfo && sessInfo.title) || "会话 " + String(sid).slice(0, 8);
                 State.tokens = { used: 0, input: 0, output: 0, cacheRead: 0, cacheWrite: 0 };
+                State.cacheWindow = [];
                 // 切换会话：丢弃遗留的排队输入（属于上一会话）
                 State.inputQueue = [];
                 State.prompting = false;
@@ -987,15 +1197,37 @@
             State.tokens.output = num(u.output_tokens, num(meta.outputTokens, State.tokens.output));
             State.tokens.cacheRead = num(u.cache_read_tokens, num(meta.cacheReadTokens, State.tokens.cacheRead));
             State.tokens.cacheWrite = num(u.cache_creation_tokens, num(meta.cacheCreationTokens, State.tokens.cacheWrite));
+            // 每次 usage_update 对应一次 LLM 请求，其 cacheReadTokens/cacheCreationTokens
+            // 即为该请求的读/写缓存 token —— 采样进命中率窗口（最近 30 分钟 / 最多 100 次）
+            const reqRead = num(u.cache_read_tokens, num(meta.cacheReadTokens, 0));
+            const reqWrite = num(u.cache_creation_tokens, num(meta.cacheCreationTokens, 0));
+            if (reqRead > 0 || reqWrite > 0) pushCacheSample(reqRead, reqWrite);
             if (u.used !== undefined) State.tokens.used = Number(u.used);
             if (u.size !== undefined) State.contextWindow = Number(u.size) || State.contextWindow;
             updateTokenBar();
         }
 
+        // 缓存命中率窗口：按请求累计 {ts, read, write}，裁剪到最近 30 分钟内最多 100 次
+        function pushCacheSample(read, write) {
+            State.cacheWindow.push({ ts: Date.now(), read, write });
+            const cutoff = Date.now() - 30 * 60 * 1000;
+            State.cacheWindow = State.cacheWindow.filter((s) => s.ts >= cutoff).slice(-100);
+        }
+
+        // 平均缓存命中率 = ΣcacheRead / (ΣcacheRead + ΣcacheCreation)，无采样返回 null
+        function cacheHitRate() {
+            const w = State.cacheWindow;
+            const totalRead = w.reduce((a, s) => a + s.read, 0);
+            const totalWrite = w.reduce((a, s) => a + s.write, 0);
+            const denom = totalRead + totalWrite;
+            return denom ? Math.round((totalRead / denom) * 100) : null;
+        }
+
         function updateTokenBar() {
+            // 缓存命中率替代 in/out/cache-r 总量展示（webui_requirement.md §3.2）
+            const hit = cacheHitRate();
+            $("sb-cache").textContent = hit === null ? "cache —" : `cache 命中率 ${hit}%`;
             const t = State.tokens;
-            $("sb-tokens").textContent =
-                `in ${fmtNum(t.input)} / out ${fmtNum(t.output)} / cache-r ${fmtNum(t.cacheRead)}`;
             const windowSize = State.contextWindow || 200000;
             const used = t.used || t.input || 0;
             const pct = windowSize ? Math.round((used / windowSize) * 100) : 0;
@@ -1139,20 +1371,6 @@
                     { sessionId: State.currentId, configId: "model", value: alias }, "set_config_option");
                 toast("模型已切换: " + alias);
             } catch (e) { toast("切换失败: " + (e && e.message)); }
-        }
-
-        function renderContextPane() {
-            const t = State.tokens;
-            const windowSize = State.contextWindow || 200000;
-            const used = t.used || t.input || 0;
-            const pct = windowSize ? Math.round((used / windowSize) * 100) : 0;
-            $("context-pane").innerHTML =
-                `<div class="kv"><span class="k">上下文占用</span><span>${pct}%</span></div>
-                 <div class="kv"><span class="k">已用 tokens</span><span>${fmtNum(used)}</span></div>
-                 <div class="kv"><span class="k">上下文上限</span><span>${fmtNum(windowSize)}</span></div>
-                 <div class="kv"><span class="k">输出 tokens</span><span>${fmtNum(t.output)}</span></div>
-                 <div class="kv"><span class="k">缓存读</span><span>${fmtNum(t.cacheRead)}</span></div>
-                 <div class="kv"><span class="k">缓存写</span><span>${fmtNum(t.cacheWrite)}</span></div>`;
         }
 
         // ═══════════════ 输入补全（? 模糊 / @ 路径 / 行首 / 命令）═══════════════
@@ -1476,6 +1694,8 @@
             // Web 客户端不能关掉共享的服务端进程。
             document.addEventListener("keydown", (e) => {
                 if (e.key === "Escape") {
+                    // AskUser/权限模态框优先：Esc 等价取消
+                    if (askActive) { $("ask-acts").querySelector(".btn").click(); return; }
                     if (State.completion) { closeCompletion(); return; }
                     if (State.prompting) { e.preventDefault(); sendCancel(); }
                     else if (document.activeElement === $("prompt-input")) $("prompt-input").blur();
@@ -1502,6 +1722,15 @@
             $("btn-rename").onclick = () => State.currentId && renameSession(State.currentId);
             $("btn-export").onclick = () => State.currentId && exportSession(State.currentId);
             $("btn-delete").onclick = () => State.currentId && deleteSession(State.currentId);
+            // ── 被占用状态下点击连接状态 → 重新发起强制接管 ──
+            $("conn-status").style.cursor = State.occupied ? "pointer" : "default";
+            $("conn-status").onclick = () => {
+                if (State.occupied && !State.busyPending) {
+                    State.occupied = false;
+                    State.takeoverRequested = true;
+                    Acp.connect();
+                }
+            };
             // ── 会话隐藏/显示 ──
             $("chk-show-hidden").checked = State.showHidden;
             $("chk-show-hidden").onchange = toggleShowHidden;
@@ -1535,14 +1764,13 @@
             $("btn-toggle-right").onclick = toggleRightPanel;
             $("btn-expand-right").onclick = toggleRightPanel;
             setupRightResize();
+            // 右栏仅保留"文件"标签页（上下文面板已移除，其内容与底部状态栏重复）
             document.querySelectorAll("#right-tabs .tab").forEach((tab) => {
                 tab.onclick = () => {
                     document.querySelectorAll("#right-tabs .tab").forEach((t) => t.classList.remove("active"));
                     tab.classList.add("active");
                     $("files-pane").style.display = tab.dataset.pane === "files" ? "flex" : "none";
                     $("editor-pane").style.display = "none";
-                    $("context-pane").style.display = tab.dataset.pane === "context" ? "flex" : "none";
-                    if (tab.dataset.pane === "context") renderContextPane();
                 };
             });
         }
@@ -1686,6 +1914,10 @@
         async function boot() {
             wireEvents();
             Acp.on("session/update", handleSessionUpdate);
+            Acp.on("session/busy", onSessionBusy);
+            // 服务端发起的交互请求：AskUser 问题与权限审批（此前未注册 → 静默丢弃 → 服务端 30s 超时）
+            Acp.onRequest("session/request_permission", handleRequestPermission);
+            Acp.onRequest("elicitation/create", handleElicitationCreate);
             Acp.on("peri/unstable-event", (params) => {
                 // Phase 1 仅记录；预算/重放等事件后续接入
                 console.debug("unstable-event:", params);
