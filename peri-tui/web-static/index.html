@@ -57,8 +57,6 @@
             #workspace-select { flex: 1; min-width: 0; }
             #session-search { margin: 8px; }
             #session-list { flex: 1; overflow-y: auto; }
-            .wgroup { padding: 6px 10px 2px; font-size: 11px; color: var(--dim); font-weight: 600;
-                      text-transform: uppercase; letter-spacing: 0.5px; }
             .sess { padding: 6px 10px; cursor: pointer; border-left: 2px solid transparent; }
             .sess:hover { background: var(--panel2); }
             .sess.active { background: #232d3f; border-left-color: var(--accent); }
@@ -363,15 +361,23 @@
                 const proto = location.protocol === "https:" ? "wss://" : "ws://";
                 // 强制接管：用户确认后以 ?takeover=1 重连，服务端踢出占用方并移交槽位
                 const takeoverQ = State.takeoverRequested ? "?takeover=1" : "";
-                this.ws = new WebSocket(proto + location.host + "/ws/acp" + takeoverQ);
-                this.ws.onopen = () => {
+                const ws = new WebSocket(proto + location.host + "/ws/acp" + takeoverQ);
+                this.ws = ws;
+                // 每个连接的事件处理器都带 `this.ws !== ws` 守卫：打开新目录/手动重连时
+                // 会先 close 旧连接再 connect 新连接，旧连接的 onclose/onmessage 若在
+                // 新连接 onopen 之后才触发，会误把新连接的在途 RPC 全部 reject、把连接
+                // 状态打回“已断开”（竞态 → 切换目录后会话列表/文件树不刷新）。旧连接
+                // 的晚到事件一律视为失效，不触碰共享的 pending/状态。
+                ws.onopen = () => {
+                    if (this.ws !== ws) return;
                     setConn("已连接", true);
                     State.occupied = false;
                     State.takeoverRequested = false;
                     State.busyPending = false;
                     this.onOpen && this.onOpen();
                 };
-                this.ws.onclose = () => {
+                ws.onclose = () => {
+                    if (this.ws !== ws) return;
                     setConn("已断开", false);
                     // 拒绝所有在途请求：防止 session/prompt 等 promise 永不 settle，
                     // 导致 submitPrompt 挂起、停止按钮与输入队列永久卡死（断线楔死）。
@@ -388,8 +394,9 @@
                         this.reconnectTimer = setTimeout(() => this.connect(), 3000);
                     }
                 };
-                this.ws.onerror = () => { setConn("连接错误", false); };
-                this.ws.onmessage = (ev) => {
+                ws.onerror = () => { if (this.ws === ws) setConn("连接错误", false); };
+                ws.onmessage = (ev) => {
+                    if (this.ws !== ws) return;
                     let msg; try { msg = JSON.parse(ev.data); } catch { return; }
                     if (msg.id !== undefined && this.pending.has(msg.id)) {
                         // 本端发起的请求 → 服务端应答
@@ -715,15 +722,29 @@
 
         function renderWorkspaceSelect() {
             const sel = $("workspace-select");
+            // 首项固定为当前活跃目录（值用实际路径，供会话列表按 cwd 过滤），
+            // 其余工作区（有历史会话的目录）排后，避免与当前目录重复。
             const cur = State.workspaces.find((w) => w.cwd === State.currentCwd);
-            const opts = State.workspaces.map((w) =>
-                `<option value="${esc(w.cwd)}" ${w.cwd === State.currentCwd ? "selected" : ""}>` +
-                `${esc(w.cwd)} (${w.session_count})</option>`).join("");
-            sel.innerHTML = `<option value="." ${!cur ? "selected" : ""}>当前目录</option>` + opts;
+            const curLabel = State.currentCwd === "."
+                ? "当前目录"
+                : State.currentCwd + (cur ? ` (${cur.session_count})` : "");
+            const others = State.workspaces.filter((w) => w.cwd !== State.currentCwd);
+            const opts = others.map((w) =>
+                `<option value="${esc(w.cwd)}">${esc(w.cwd)} (${w.session_count})</option>`).join("");
+            sel.innerHTML = `<option value="${esc(State.currentCwd)}" selected>${esc(curLabel)}</option>` + opts;
         }
 
         // ═══════════════ 目录导航 / 工作区切换 ═══════════════
         const DirNav = { current: null, parent: null, dirs: [] };
+
+        // 首次连接时把 currentCwd 从占位 "." 解析为服务端实际活跃目录（workspace/list_dirs
+        // 省略 path 即返回活跃目录），供会话列表按当前目录过滤；切换目录/下拉选择后
+        // currentCwd 已是实际路径，无需重解析。
+        async function resolveActiveCwd() {
+            if (State.currentCwd !== ".") return;
+            const res = await Acp.rpc("workspace/list_dirs", {}, "list_dirs");
+            if (res && res.current) State.currentCwd = res.current;
+        }
 
         async function openDirPanel() {
             $("dir-box").style.display = "flex";
@@ -800,39 +821,32 @@
         function renderSessionList() {
             const q = ($("session-search").value || "").toLowerCase();
             const box = $("session-list");
+            // 仅显示当前活跃目录的会话（按 cwd 精确匹配）；切换目录后列表随之变为新目录的会话
             const filtered = State.sessions.filter((s) => {
                 if (!isMeaningfulSession(s)) return false;
+                if ((s.cwd || ".") !== State.currentCwd) return false;
                 return !q || ((s.title || s.sessionId) || "").toLowerCase().includes(q) ||
                     (s.cwd || "").toLowerCase().includes(q);
             });
-            const groups = new Map();
-            for (const s of filtered) {
-                const cwd = s.cwd || ".";
-                if (!groups.has(cwd)) groups.set(cwd, []);
-                groups.get(cwd).push(s);
-            }
             let html = "";
-            for (const [cwd, list] of groups) {
-                html += `<div class="wgroup">${esc(cwd)}</div>`;
-                for (const s of list) {
-                    const title = s.title || s.sessionId;
-                    const meta = (s._meta && s._meta.peri) || {};
-                    const active = s.sessionId === State.currentId ? " active" : "";
-                    const hidden = meta.hidden ? " hidden" : "";
-                    // 隐藏/显示操作：未隐藏会话提供“隐藏”，已隐藏会话提供“显示”
-                    const hideBtn = hidden
-                        ? `<button class="btn" data-act="show">显示</button>`
-                        : `<button class="btn" data-act="hide">隐藏</button>`;
-                    html += `<div class="sess${active}${hidden}" data-sid="${esc(s.sessionId)}" data-cwd="${esc(s.cwd || ".")}">
-                        <div class="t">${esc(title)}</div>
-                        <div class="m">${fmtNum(meta.messageCount)} 条 · ${fmtTime(s.updatedAt || s.updated_at)}</div>
-                        <div class="ops">
-                            ${hideBtn}
-                            <button class="btn" data-act="rename">改名</button>
-                            <button class="btn" data-act="export">导出</button>
-                            <button class="btn danger" data-act="delete">删</button>
-                        </div></div>`;
-                }
+            for (const s of filtered) {
+                const title = s.title || s.sessionId;
+                const meta = (s._meta && s._meta.peri) || {};
+                const active = s.sessionId === State.currentId ? " active" : "";
+                const hidden = meta.hidden ? " hidden" : "";
+                // 隐藏/显示操作：未隐藏会话提供“隐藏”，已隐藏会话提供“显示”
+                const hideBtn = hidden
+                    ? `<button class="btn" data-act="show">显示</button>`
+                    : `<button class="btn" data-act="hide">隐藏</button>`;
+                html += `<div class="sess${active}${hidden}" data-sid="${esc(s.sessionId)}" data-cwd="${esc(s.cwd || ".")}">
+                    <div class="t">${esc(title)}</div>
+                    <div class="m">${fmtNum(meta.messageCount)} 条 · ${fmtTime(s.updatedAt || s.updated_at)}</div>
+                    <div class="ops">
+                        ${hideBtn}
+                        <button class="btn" data-act="rename">改名</button>
+                        <button class="btn" data-act="export">导出</button>
+                        <button class="btn danger" data-act="delete">删</button>
+                    </div></div>`;
             }
             box.innerHTML = html || '<div class="sess" style="color:var(--dim)">无会话</div>';
             // 事件委托
@@ -1346,17 +1360,25 @@
 
         function renderDir(dirPath, entries, el) {
             if (!el) return;
+            // 嵌套目录项需带上祖先前缀：服务端返回的 e.path 相对当前 dirPath，
+            // 而 loadDir/openFile 的 path 参数相对 cwd 解析，否则二级以上目录
+            // 会解析到 cwd/<子项>（不存在）→ 展开失败/回到 base。
+            const prefix = dirPath === "." ? "" : dirPath + "/";
             el.innerHTML = entries.map((e) => {
-                const indent = "";
+                const full = prefix + e.path;
                 if (e.is_dir) {
-                    return `<div class="fnode dir" data-path="${esc(e.path)}"><span class="ic">▸</span>
+                    return `<div class="fnode dir" data-path="${esc(full)}"><span class="ic">▸</span>
                         <span class="nm">${esc(e.name)}/</span></div>`;
                 }
-                return `<div class="fnode file" data-path="${esc(e.path)}"><span class="ic">·</span>
+                return `<div class="fnode file" data-path="${esc(full)}"><span class="ic">·</span>
                     <span class="nm">${esc(e.name)}</span></div>`;
             }).join("");
             el.querySelectorAll(".fnode.dir").forEach((node) => {
-                node.onclick = async () => {
+                node.onclick = async (ev) => {
+                    // 阻止冒泡到祖先 dir 节点：子节点嵌套在父节点 .sub 内，
+                    // 不阻止会导致点击二级目录时父节点的 onclick 先移除自身 .sub
+                    // （整棵子树折叠回 base）。
+                    ev.stopPropagation();
                     const p = node.dataset.path;
                     const opened = node.querySelector(".sub");
                     if (opened) { opened.remove(); node.querySelector(".ic").textContent = "▸"; return; }
@@ -1368,7 +1390,10 @@
                 };
             });
             el.querySelectorAll(".fnode.file").forEach((node) => {
-                node.onclick = () => openFile(node.dataset.path);
+                node.onclick = (ev) => {
+                    ev.stopPropagation();
+                    openFile(node.dataset.path);
+                };
             });
         }
 
@@ -1719,6 +1744,7 @@
             $("workspace-select").onchange = () => {
                 State.currentCwd = $("workspace-select").value || ".";
                 refreshFileTree();
+                renderSessionList();
             };
             $("btn-open-dir").onclick = openDirPanel;
             $("dir-cancel").onclick = () => { $("dir-box").style.display = "none"; };
@@ -2019,6 +2045,7 @@
                 console.debug("unstable-event:", params);
             });
             Acp.onOpen = async () => {
+                await resolveActiveCwd().catch(() => {});
                 await refreshSessions().catch(() => {});
                 await refreshFileTree().catch(() => {});
                 // 重连后的会话连续性：服务端 SessionRegistry 为进程级（断线不清空），
