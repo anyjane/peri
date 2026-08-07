@@ -79,7 +79,7 @@ mod tests {
         assert!(!names.contains(&"target"), "target 应被 should_skip_dir 过滤");
         assert!(!names.contains(&"node_modules"), "node_modules 应被过滤");
         assert!(
-            !names.iter().any(|n| *n == "Cargo.toml"),
+            !names.contains(&"Cargo.toml"),
             "文件不应被列为目录"
         );
 
