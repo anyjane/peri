@@ -52,6 +52,39 @@ fn test_app_config_old_thinking_absorbed_into_extra() {
     assert!(!cfg.extra.contains_key("thinking"));
 }
 
+// ── 顶层 legacy context_1m 字段 ─────────────────────────────────────────────
+
+#[test]
+fn test_app_config_top_level_context_1m_roundtrip() {
+    // 用户旧配置把 context_1m 写在 config 顶层 → 绑定到 AppConfig.context_1m
+    let json = r#"{"active_alias": "sonnet", "context_1m": true}"#;
+    let cfg: AppConfig = serde_json::from_str(json).unwrap();
+    assert_eq!(cfg.context_1m, Some(true));
+    // 不落入 extra
+    assert!(!cfg.extra.contains_key("context_1m"));
+    // 写回时保留
+    let back: AppConfig = serde_json::from_str(&serde_json::to_string(&cfg).unwrap()).unwrap();
+    assert_eq!(back.context_1m, Some(true));
+}
+
+#[test]
+fn test_app_config_effective_context_1m_legacy_fallback() {
+    let mut cfg = AppConfig {
+        active_alias: "sonnet".to_string(),
+        ..Default::default()
+    };
+    // profile 未开启 + 顶层 legacy=true → effective true
+    cfg.context_1m = Some(true);
+    assert!(cfg.effective_context_1m("sonnet"));
+    // profile 显式开启 → true
+    cfg.context_1m = None;
+    cfg.profiles.sonnet.context_1m = true;
+    assert!(cfg.effective_context_1m("sonnet"));
+    // 均未设置 → false
+    cfg.profiles.sonnet.context_1m = false;
+    assert!(!cfg.effective_context_1m("sonnet"));
+}
+
 #[test]
 fn test_app_config_thinking_roundtrip_absorbed() {
     let json = r#"{

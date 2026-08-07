@@ -325,7 +325,8 @@ pub(super) async fn wait_for_pump(pump_done_rx: oneshot::Receiver<()>, session_i
         Ok(Err(_)) => error!(session_id, "Event pump done channel closed unexpectedly"),
         Err(_) => error!(
             session_id,
-            "Event pump timed out (10s) — Langfuse flush may have blocked push_done"
+            "Event pump timed out (10s) — pump blocked before push_done signaled \
+             (usually a transport send awaiting a slow client; Langfuse flush is fire-and-forget)"
         ),
     }
 }

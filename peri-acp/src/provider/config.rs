@@ -172,15 +172,30 @@ pub struct AppConfig {
     /// Option<bool>：None=未设置（merge 时保留全局值），Some=显式开/关。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub show_cache_warning: Option<bool>,
+    /// 顶层 legacy `context_1m`（1M 上下文）。旧配置在该位置写入；当前事实源是
+    /// `profiles.<alias>.context_1m`。此字段作为全局默认回退：profile 未开启时
+    /// 若此处为 true 则生效（`AppConfig::effective_context_1m`），保证旧配置继续可用。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub context_1m: Option<bool>,
     /// Beta 功能开关
     #[serde(default)]
     pub betas: BetasConfig,
-    /// 保留未知字段（旧 thinking/active_provider_id/context_1m 会被吸收到此，不回写）
+    /// 保留未知字段（旧 thinking/active_provider_id 会被吸收到此，不回写）
     #[serde(flatten)]
     pub extra: Map<String, Value>,
 }
 
 impl AppConfig {
+    /// 某档位的生效 1M 上下文标记：profile 显式开启 → true；否则回退顶层 legacy
+    /// `context_1m`（旧配置把该字段写在 config 顶层）。Provider / executor /
+    /// config option / TUI 面板统一经此判断，保证「状态栏显示值 = 实际生效值」。
+    pub fn effective_context_1m(&self, alias: &str) -> bool {
+        match self.profiles.get(alias) {
+            Some(p) if p.context_1m => true,
+            _ => self.context_1m.unwrap_or(false),
+        }
+    }
+
     /// 用 workspace 配置覆盖全局配置。
     /// workspace 中出现的字段替换全局对应字段，未出现的保留全局值。
     pub fn merge_overrides(&mut self, workspace: AppConfig) {
@@ -232,6 +247,9 @@ impl AppConfig {
         if workspace.show_cache_warning.is_some() {
             self.show_cache_warning = workspace.show_cache_warning;
         }
+        if workspace.context_1m.is_some() {
+            self.context_1m = workspace.context_1m;
+        }
         // 保留未知字段
         self.extra.extend(workspace.extra);
     }
@@ -252,6 +270,7 @@ impl Default for AppConfig {
             proactiveness: None,
             claude_md_excludes: None,
             show_cache_warning: None,
+            context_1m: None,
             betas: BetasConfig::default(),
             extra: serde_json::Map::new(),
         }

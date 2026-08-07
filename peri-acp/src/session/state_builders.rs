@@ -246,4 +246,38 @@ mod tests {
         );
         assert_eq!(ids[3], "context_window");
     }
+
+    /// [legacy] 顶层 `config.context_1m`（旧配置位置）作为全局默认生效：
+    /// profile.context_1m=false + 顶层 true → context_window 选项应为 1M。
+    #[test]
+    fn test_context_window_顶层legacy_context_1m生效() {
+        let (cfg, _provider) = make_config(false);
+        // 用户旧配置把 context_1m 写在 config 顶层（现在被 AppConfig.context_1m 吸收）
+        let mut cfg = cfg;
+        cfg.config.context_1m = Some(true);
+        let provider = LlmProvider::from_config(&cfg).unwrap();
+        let opts = build_config_options(&cfg, &provider, PermissionMode::Default);
+
+        let window = opts
+            .iter()
+            .find(|o| o.id.0.as_ref() == "context_window")
+            .expect("config_options 应含 context_window");
+        assert_eq!(
+            select_value(window),
+            "1000000",
+            "顶层 legacy context_1m=true 应使 context_window 显示 1M（否则状态栏误显示 200K）"
+        );
+    }
+
+    /// [legacy] 顶层 legacy 字段未设置时保持原有行为（profile 决定）。
+    #[test]
+    fn test_context_window_无顶层legacy时沿用profile() {
+        let (cfg, provider) = make_config(false);
+        let opts = build_config_options(&cfg, &provider, PermissionMode::Default);
+        let window = opts
+            .iter()
+            .find(|o| o.id.0.as_ref() == "context_window")
+            .expect("config_options 应含 context_window");
+        assert_eq!(select_value(window), "200000");
+    }
 }

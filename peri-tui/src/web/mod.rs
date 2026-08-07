@@ -40,21 +40,28 @@ use crate::acp_server::{AcpServerConfig, run_acp_server};
 ///
 /// 读取侧：spawn 的 reader task 把 WS 文本帧解析为 [`IncomingMessage`]，
 /// Response 先经 [`RequestRouter`] 匹配 pending 请求（`send_request` 的响应），
-/// 未匹配的再推入 unbounded channel，`recv()` 从 channel 取。发送侧：`send_*`
-/// 序列化 JSON-RPC 帧写回 WS sink。
+/// 未匹配的再推入 unbounded channel，`recv()` 从 channel 取。
+///
+/// 发送侧：`send_*` 只把帧入队到无界 outbound channel，由独立 sender task 统一
+/// 写入 WS sink——**客户端消费慢（如大输出流式渲染）时的 WS 反压不再阻塞 ACP
+/// 服务端管线**（event pump / `push_done`）。此前 `sink.send().await` 直接反压，
+/// 慢客户端会让 event pump 卡住 → `Event pump timed out (10s)`。
 pub struct WsAcpTransport {
-    sink: tokio::sync::Mutex<futures_util::stream::SplitSink<WebSocket, WsMessage>>,
+    /// 出站消息 channel（无界）。发送侧永不阻塞；socket 关闭后 send 失败。
+    outbound_tx: tokio::sync::mpsc::UnboundedSender<WsMessage>,
     rx: tokio::sync::Mutex<tokio::sync::mpsc::UnboundedReceiver<IncomingMessage>>,
     /// 服务端发起请求的 pending map（与 mpsc/stdio 传输共用同一套匹配逻辑）。
     router: RequestRouter,
-    /// reader 循环任务句柄：`Drop` 时 abort，使 SplitStream 随任务终止、整个 WS
-    /// 立即关闭——否则被 takeover 踢出的旧客户端只会关写半，收不到断开事件。
+    /// reader 循环任务句柄：`Drop` 时 abort，使 SplitStream 随任务终止。
     reader_task: tokio::task::JoinHandle<()>,
+    /// 出站 sender 任务句柄：`Drop` 时 abort，使 SplitSink 随任务终止（写半关闭）。
+    sender_task: tokio::task::JoinHandle<()>,
 }
 
 impl Drop for WsAcpTransport {
     fn drop(&mut self) {
         self.reader_task.abort();
+        self.sender_task.abort();
     }
 }
 
@@ -62,22 +69,38 @@ impl WsAcpTransport {
     pub fn new(socket: WebSocket) -> Self {
         let (sink, stream) = socket.split();
         let (tx, rx) = tokio::sync::mpsc::unbounded_channel::<IncomingMessage>();
+        let (outbound_tx, outbound_rx) = tokio::sync::mpsc::unbounded_channel::<WsMessage>();
         let router = RequestRouter::new();
         let reader_task = tokio::spawn(reader_loop(stream, tx, router.clone()));
+        let sender_task = tokio::spawn(sender_loop(sink, outbound_rx));
         Self {
-            sink: tokio::sync::Mutex::new(sink),
+            outbound_tx,
             rx: tokio::sync::Mutex::new(rx),
             router,
             reader_task,
+            sender_task,
         }
     }
 
     async fn send_frame(&self, frame: &serde_json::Value) -> Result<(), AcpError> {
-        let mut sink = self.sink.lock().await;
-        sink.send(WsMessage::Text(frame.to_string()))
-            .await
+        self.outbound_tx
+            .send(WsMessage::Text(frame.to_string()))
             .map_err(|e| AcpError::new(-32000, format!("websocket send failed: {e}")))
     }
+}
+
+/// 出站 sender：把 outbound channel 的消息按序写入 WS sink。
+/// 客户端消费慢时消息在 channel 排队，服务端管线不被阻塞。
+async fn sender_loop(
+    mut sink: futures_util::stream::SplitSink<WebSocket, WsMessage>,
+    mut rx: tokio::sync::mpsc::UnboundedReceiver<WsMessage>,
+) {
+    while let Some(msg) = rx.recv().await {
+        if sink.send(msg).await.is_err() {
+            break; // socket 已关闭
+        }
+    }
+    // sink drop → 写半关闭；后续 send_frame 因 channel 关闭失败
 }
 
 async fn reader_loop(

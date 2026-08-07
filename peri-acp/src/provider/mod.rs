@@ -127,7 +127,8 @@ impl LlmProvider {
         let model = resolve_model_name(provider, alias, profile);
         let effort = Some(profile.effort.clone());
         let max_tokens = profile.max_tokens;
-        let context_1m = profile.context_1m;
+        // profile.context_1m 显式开启，或回退顶层 legacy context_1m（旧配置位置）
+        let context_1m = app.effective_context_1m(alias);
 
         match provider.provider_type.as_str() {
             "anthropic" => Some(Self::Anthropic {

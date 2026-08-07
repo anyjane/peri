@@ -226,7 +226,7 @@ pub fn ModelPanel(mut hooks: Hooks) -> impl Into<AnyElement<'static>> {
                 })
                 .filter(|m| !m.is_empty())
                 .unwrap_or_else(|| key.to_string());
-            let window = if profile.context_1m { "1m" } else { "200k" };
+            let window = if cfg.config.effective_context_1m(key) { "1m" } else { "200k" };
             (
                 prov.map(|p| p.display_name().to_string())
                     .unwrap_or_else(|| profile.provider.clone()),
@@ -277,7 +277,7 @@ pub fn ModelPanel(mut hooks: Hooks) -> impl Into<AnyElement<'static>> {
                     .map(|p| p.effort.clone())
                     .unwrap_or_else(|| "xhigh".to_string()),
                 profile.map(|p| p.max_tokens).unwrap_or(32000),
-                profile.map(|p| p.context_1m).unwrap_or(false),
+                c.config.effective_context_1m(&active_alias),
             )
         })
         .unwrap_or_else(|| ("xhigh".to_string(), 32000, false));
@@ -498,12 +498,7 @@ fn edit_field(alias: String, field: usize, forward: bool) {
         .get(&alias)
         .map(|p| p.max_tokens)
         .unwrap_or(32000);
-    let current_ctx = cfg
-        .config
-        .profiles
-        .get(&alias)
-        .map(|p| p.context_1m)
-        .unwrap_or(false);
+    let current_ctx = cfg.config.effective_context_1m(&alias);
 
     match field {
         FIELD_PROVIDER => {
@@ -595,9 +590,12 @@ fn edit_field(alias: String, field: usize, forward: bool) {
             }
         }
         FIELD_CONTEXT_1M => {
+            // 写回 profile + 顶层 legacy 字段，保证「面板显示值 = 生效值」。
+            // 仅写 profile 时，顶层 legacy context_1m=true 会吞掉关闭操作（effective 仍为 true）。
             if let Some(profile) = cfg.config.profiles.get_mut(&alias) {
                 profile.context_1m = !current_ctx;
             }
+            cfg.config.context_1m = Some(!current_ctx);
         }
         _ => return,
     }

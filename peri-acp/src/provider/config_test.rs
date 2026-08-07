@@ -225,5 +225,7 @@ fn serde_deprecated_fields_absorbed_into_extra() {
     assert_eq!(cfg.active_alias, "opus");
     assert!(cfg.extra.contains_key("active_provider_id"));
     assert!(cfg.extra.contains_key("thinking"));
-    assert!(cfg.extra.contains_key("context_1m"));
+    // context_1m 已是一等字段（顶层 legacy 回退源），不再落入 extra
+    assert_eq!(cfg.context_1m, Some(true));
+    assert!(!cfg.extra.contains_key("context_1m"));
 }
