@@ -484,6 +484,38 @@ pub async fn run_acp_server(
                         };
                         let _ = transport.send_response(id, result).await;
                     });
+                } else if method == "peri/git_stage" {
+                    // Web 客户端"变更"面板把文件加入暂存区/取消暂存（git add /
+                    // git reset --）。单文件写操作（改写 index），5s 超时，
+                    // spawn 执行不阻塞 ACP 循环、不持 sessions 锁、不创建会话、
+                    // 不经 agent/LLM。失败以 Err 返回，由客户端 toast 展示。
+                    let transport = Arc::clone(&transport);
+                    let git_cancel = connection_cancel.clone();
+                    tokio::spawn(async move {
+                        let result = tokio::select! {
+                            r = requests::handle_git_stage_request(&params) => r,
+                            _ = git_cancel.cancelled() => {
+                                Err(AcpError::new(-32800, "peri/git_stage: connection closed"))
+                            }
+                        };
+                        let _ = transport.send_response(id, result).await;
+                    });
+                } else if method == "peri/git_commit" {
+                    // Web 客户端"变更"面板提交已暂存更改（git commit -m）。单仓库
+                    // 写操作，15s 超时（pre-commit 钩子可能耗时），spawn 执行不阻塞
+                    // ACP 循环、不持 sessions 锁、不创建会话、不经 agent/LLM。
+                    // 失败以 Err 返回，由客户端 toast 展示。
+                    let transport = Arc::clone(&transport);
+                    let git_cancel = connection_cancel.clone();
+                    tokio::spawn(async move {
+                        let result = tokio::select! {
+                            r = requests::handle_git_commit_request(&params) => r,
+                            _ = git_cancel.cancelled() => {
+                                Err(AcpError::new(-32800, "peri/git_commit: connection closed"))
+                            }
+                        };
+                        let _ = transport.send_response(id, result).await;
+                    });
                 } else {
                     let result = if method == "workspace/open" {
                         // workspace/open 的 switcher 实现会调用 cancel_all_inflight()

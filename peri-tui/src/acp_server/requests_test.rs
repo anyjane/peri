@@ -1016,3 +1016,231 @@ async fn test_git_diff_缺省参数返回空diff() {
     assert_eq!(value["truncated"], json!(false));
 }
 
+// ── unquote_git_path：C 风格引号路径还原 ─────────────────────────────────────
+
+/// 未引号路径原样返回；空格/引号/反斜杠/控制字符/UTF-8 八进制逐项还原。
+#[test]
+fn test_unquote_git_path_还原引号路径() {
+    // 未加引号：原样返回
+    assert_eq!(unquote_git_path("a.txt"), "a.txt");
+    // 空格路径（porcelain 输出 `"a b.txt"`）
+    assert_eq!(unquote_git_path("\"a b.txt\""), "a b.txt");
+    // 引号与反斜杠转义
+    assert_eq!(unquote_git_path("\"a\\\"b\\\\c\""), "a\"b\\c");
+    // 控制字符命名转义
+    assert_eq!(unquote_git_path("\"a\\tb\\nc\""), "a\tb\nc");
+    assert_eq!(unquote_git_path("\"a\\r\\fb\""), "a\r\u{000c}b");
+    // UTF-8 字节八进制（é = C3 A9，逐字节解释后拼回多字节字符）
+    assert_eq!(unquote_git_path("\"\\303\\251.txt\""), "é.txt");
+    // 八进制最多 3 位：\123 后接 \144 是独立转义（S + d）
+    assert_eq!(unquote_git_path("\"\\123\\144\""), "Sd");
+    // 空引号
+    assert_eq!(unquote_git_path("\"\""), "");
+}
+
+// ── peri/git_stage：加入/移出暂存区 ─────────────────────────────────────────
+
+/// 暂存工作区修改：x 变 M、y 复位为空格。
+#[tokio::test]
+async fn test_git_stage_暂存工作区修改() {
+    let tmp = git_repo();
+    std::fs::write(tmp.path().join("a.txt"), "one\n").unwrap();
+    git_commit_all(&tmp, "init");
+    std::fs::write(tmp.path().join("a.txt"), "TWO\n").unwrap();
+
+    let value = handle_git_stage_request(&json!({
+        "cwd": tmp.path(), "action": "add", "path": "a.txt"
+    }))
+    .await
+    .unwrap();
+    assert_eq!(value["ok"], json!(true));
+
+    let status = handle_git_status_request(&json!({ "cwd": tmp.path() })).await.unwrap();
+    let changes = status["changes"].as_array().unwrap();
+    assert_eq!(changes[0]["x"], json!("M"));
+    assert_eq!(changes[0]["y"], json!(" "));
+}
+
+/// 取消暂存：x 复位为空格、y 回 M。
+#[tokio::test]
+async fn test_git_stage_取消暂存回到工作区() {
+    let tmp = git_repo();
+    std::fs::write(tmp.path().join("a.txt"), "one\n").unwrap();
+    git_commit_all(&tmp, "init");
+    std::fs::write(tmp.path().join("a.txt"), "TWO\n").unwrap();
+    git_run(&tmp, &["add", "a.txt"]);
+
+    let value = handle_git_stage_request(&json!({
+        "cwd": tmp.path(), "action": "unstage", "path": "a.txt"
+    }))
+    .await
+    .unwrap();
+    assert_eq!(value["ok"], json!(true));
+
+    let status = handle_git_status_request(&json!({ "cwd": tmp.path() })).await.unwrap();
+    let changes = status["changes"].as_array().unwrap();
+    assert_eq!(changes[0]["x"], json!(" "));
+    assert_eq!(changes[0]["y"], json!("M"));
+}
+
+/// 暂存未跟踪文件：?? → A。
+#[tokio::test]
+async fn test_git_stage_暂存未跟踪文件() {
+    let tmp = git_repo();
+    std::fs::write(tmp.path().join("new.txt"), "hello\n").unwrap();
+
+    handle_git_stage_request(&json!({
+        "cwd": tmp.path(), "action": "add", "path": "new.txt"
+    }))
+    .await
+    .unwrap();
+
+    let status = handle_git_status_request(&json!({ "cwd": tmp.path() })).await.unwrap();
+    let changes = status["changes"].as_array().unwrap();
+    assert_eq!(changes[0]["x"], json!("A"));
+    assert_eq!(changes[0]["y"], json!(" "));
+}
+
+/// 取消暂存已暂存的新文件：退回未跟踪（git restore --staged，无需 HEAD 存在）。
+#[tokio::test]
+async fn test_git_stage_取消暂存暂存新文件() {
+    let tmp = git_repo();
+    std::fs::write(tmp.path().join("new.txt"), "hello\n").unwrap();
+    git_run(&tmp, &["add", "new.txt"]);
+
+    handle_git_stage_request(&json!({
+        "cwd": tmp.path(), "action": "unstage", "path": "new.txt"
+    }))
+    .await
+    .unwrap();
+
+    let status = handle_git_status_request(&json!({ "cwd": tmp.path() })).await.unwrap();
+    let changes = status["changes"].as_array().unwrap();
+    assert_eq!(changes[0]["x"], json!("?"));
+    assert_eq!(changes[0]["y"], json!("?"));
+}
+
+/// 缺 path 或 action 非法：返回 -32602（而非静默成功）。
+#[tokio::test]
+async fn test_git_stage_参数校验() {
+    let tmp = git_repo();
+    let err = handle_git_stage_request(&json!({ "cwd": tmp.path(), "action": "add" }))
+        .await
+        .unwrap_err();
+    assert!(err.message.contains("path"), "应提示缺 path: {:?}", err);
+
+    let err = handle_git_stage_request(&json!({
+        "cwd": tmp.path(), "action": "stage", "path": "a.txt"
+    }))
+    .await
+    .unwrap_err();
+    assert!(err.message.contains("action"), "应提示 action 非法: {:?}", err);
+}
+
+/// 含空格路径：porcelain 输出带 C 引号，解析后须还原真实路径，且可直接用于 stage。
+#[tokio::test]
+async fn test_git_status_含空格路径去引号并可暂存() {
+    let tmp = git_repo();
+    std::fs::write(tmp.path().join("a b.txt"), "one\n").unwrap();
+    git_commit_all(&tmp, "init");
+    std::fs::write(tmp.path().join("a b.txt"), "TWO\n").unwrap();
+
+    let status = handle_git_status_request(&json!({ "cwd": tmp.path() })).await.unwrap();
+    let changes = status["changes"].as_array().unwrap();
+    assert_eq!(changes[0]["path"], json!("a b.txt"), "应还原为真实路径");
+
+    let ok = handle_git_stage_request(&json!({
+        "cwd": tmp.path(), "action": "add", "path": "a b.txt"
+    }))
+    .await
+    .unwrap();
+    assert_eq!(ok["ok"], json!(true));
+
+    let status = handle_git_status_request(&json!({ "cwd": tmp.path() })).await.unwrap();
+    let changes = status["changes"].as_array().unwrap();
+    assert_eq!(changes[0]["x"], json!("M"));
+    assert_eq!(changes[0]["y"], json!(" "));
+}
+
+// ── peri/git_commit：提交已暂存更改 ─────────────────────────────────────────
+
+/// 暂存后提交：返回 ok 与分支+哈希输出，变更清单随之清空。
+#[tokio::test]
+async fn test_git_commit_提交暂存更改() {
+    let tmp = git_repo();
+    std::fs::write(tmp.path().join("a.txt"), "one\n").unwrap();
+    git_commit_all(&tmp, "init");
+    std::fs::write(tmp.path().join("a.txt"), "TWO\n").unwrap();
+    git_run(&tmp, &["add", "a.txt"]);
+    // 提交需要身份：注入仓库本地配置（无全局身份时 `git commit` 会失败）
+    git_run(&tmp, &["config", "user.email", "test@test"]);
+    git_run(&tmp, &["config", "user.name", "test"]);
+
+    let value = handle_git_commit_request(&json!({
+        "cwd": tmp.path(), "message": "feat: 修改 a.txt"
+    }))
+    .await
+    .unwrap();
+    assert_eq!(value["ok"], json!(true));
+    let output = value["output"].as_str().unwrap();
+    assert!(output.contains("["), "输出应含分支与哈希: {output}");
+
+    // 已提交 → 变更清单为空
+    let status = handle_git_status_request(&json!({ "cwd": tmp.path() })).await.unwrap();
+    assert_eq!(status["changes"], json!([]));
+}
+
+/// 无暂存内容：返回 Err 而非静默成功。
+#[tokio::test]
+async fn test_git_commit_无暂存内容返回错误() {
+    let tmp = git_repo();
+    std::fs::write(tmp.path().join("a.txt"), "one\n").unwrap();
+    git_commit_all(&tmp, "init");
+    std::fs::write(tmp.path().join("a.txt"), "TWO\n").unwrap();
+    // 仅工作区修改，未 add
+
+    let err = handle_git_commit_request(&json!({
+        "cwd": tmp.path(), "message": "feat: x"
+    }))
+    .await
+    .unwrap_err();
+    assert!(err.message.contains("peri/git_commit"), "应携带前缀: {:?}", err);
+    assert!(err.message.len() > "peri/git_commit: ".len(), "应携带 git stderr: {:?}", err);
+}
+
+/// 缺 message：返回 -32602。
+#[tokio::test]
+async fn test_git_commit_缺message返回错误() {
+    let tmp = git_repo();
+    let err = handle_git_commit_request(&json!({ "cwd": tmp.path() })).await.unwrap_err();
+    assert!(err.message.contains("message"), "应提示缺 message: {:?}", err);
+}
+
+/// message 带空格/特殊字符：作为字面参数提交（shell 转义不破坏内容）。
+#[tokio::test]
+async fn test_git_commit_message含特殊字符() {
+    let tmp = git_repo();
+    std::fs::write(tmp.path().join("a.txt"), "one\n").unwrap();
+    git_commit_all(&tmp, "init");
+    std::fs::write(tmp.path().join("a.txt"), "TWO\n").unwrap();
+    git_run(&tmp, &["add", "a.txt"]);
+    git_run(&tmp, &["config", "user.email", "test@test"]);
+    git_run(&tmp, &["config", "user.name", "test"]);
+
+    let msg = "feat: add 'quoted' & \"double\" #tag; ok";
+    let value = handle_git_commit_request(&json!({
+        "cwd": tmp.path(), "message": msg
+    }))
+    .await
+    .unwrap();
+    assert_eq!(value["ok"], json!(true));
+
+    // 提交信息原样保留（git log 首行即 message）
+    let out = std::process::Command::new("git")
+        .args(["log", "-1", "--format=%s"])
+        .current_dir(tmp.path())
+        .output()
+        .unwrap();
+    assert_eq!(String::from_utf8_lossy(&out.stdout).trim(), msg);
+}
+

@@ -1373,7 +1373,8 @@ pub(crate) async fn handle_git_status_request(params: &Value) -> Result<Value, A
 /// 与 `query_git_branch` 相同的轻量探测语义：git 缺失 / 非仓库 / 超时 /
 /// 非零退出均返回空清单。porcelain v1 每行 `XY PATH`（X=暂存区状态、
 /// Y=工作区状态、`?`=未跟踪），重命名/复制为 `XY ORIG -> NEW`。含空格或
-/// 特殊字符的路径会被 git C 风格引号包裹（`"..."`）——展示型功能原样透传。
+/// 特殊字符的路径会被 git C 风格引号包裹（`"..."`）——返回前经
+/// `unquote_git_path` 还原为真实路径（展示与 `peri/git_stage` 写操作都需要）。
 async fn query_git_status(cwd: &str) -> Vec<Value> {
     let mut command = peri_middlewares::process::shell_command("git status --porcelain=v1", &[]);
     command
@@ -1428,17 +1429,235 @@ async fn query_git_status(cwd: &str) -> Vec<Value> {
         if (x == "R" || x == "C" || y == "R" || y == "C")
             && let Some(sep) = path.find(" -> ")
         {
-            renamed_from = Some(path[..sep].to_string());
+            renamed_from = Some(unquote_git_path(&path[..sep]));
             path = &path[sep + 4..];
         }
         changes.push(serde_json::json!({
-            "path": path,
+            "path": unquote_git_path(path),
             "x": x,
             "y": y,
             "renamed_from": renamed_from,
         }));
     }
     changes
+}
+
+/// 还原 git porcelain 输出的 C 风格引号路径（`"a b.txt"` → `a b.txt`）。
+///
+/// `git status --porcelain` 对含空格/控制字符/非 ASCII 的路径使用 C 风格引号
+/// （同 `core.quotePath`）：`"` → `\"`、`\` → `\\`、控制字符命名转义
+/// （`\t`/`\n`/`\r` 等）、其余字节八进制 `\NNN`。八进制按**字节**解释，多个
+/// 相邻转义拼回 UTF-8 序列（如 `é` → `\303\251`）。未加引号的路径原样返回。
+/// `pub(crate)` 便于纯函数单测（边缘转义无法经文件系统逐一构造）。
+pub(crate) fn unquote_git_path(s: &str) -> String {
+    if !(s.len() >= 2 && s.starts_with('"') && s.ends_with('"')) {
+        return s.to_string();
+    }
+    let inner = &s[1..s.len() - 1];
+    let mut out: Vec<u8> = Vec::with_capacity(inner.len());
+    let mut chars = inner.chars();
+    while let Some(ch) = chars.next() {
+        if ch != '\\' {
+            push_utf8(&mut out, ch);
+            continue;
+        }
+        match chars.next() {
+            Some('a') => out.push(0x07),
+            Some('b') => out.push(0x08),
+            Some('t') => out.push(b'\t'),
+            Some('n') => out.push(b'\n'),
+            Some('v') => out.push(0x0b),
+            Some('f') => out.push(0x0c),
+            Some('r') => out.push(b'\r'),
+            Some('"') => out.push(b'"'),
+            Some('\\') => out.push(b'\\'),
+            Some(oct @ '0'..='7') => {
+                // 八进制字节：最多 3 位，超出截断为单字节（与 git quote.c 一致）
+                let mut val = oct.to_digit(8).expect("octal digit");
+                for _ in 0..2 {
+                    match chars.clone().next() {
+                        Some(c2) if c2.is_ascii_digit() && c2 <= '7' => {
+                            val = val * 8 + c2.to_digit(8).expect("octal digit");
+                            chars.next();
+                        }
+                        _ => break,
+                    }
+                }
+                out.push(val as u8);
+            }
+            Some(other) => push_utf8(&mut out, other),
+            None => out.push(b'\\'),
+        }
+    }
+    String::from_utf8_lossy(&out).into_owned()
+}
+
+/// 把字符的 UTF-8 字节序列追加到 `out`（非 ASCII 字符按多字节原样写入）。
+fn push_utf8(out: &mut Vec<u8>, ch: char) {
+    let mut buf = [0u8; 4];
+    out.extend_from_slice(ch.encode_utf8(&mut buf).as_bytes());
+}
+
+/// `peri/git_stage`：web 客户端"变更"面板把文件加入暂存区或取消暂存。
+///
+/// 参数 `{ "cwd"?: string, "action": "add" | "unstage", "path": string }`
+/// （cwd 默认 `"."`，path 相对 cwd 解析，语义与 `peri/git_diff` 一致）。
+/// - `add`：`git add -- <path>`——工作区变更/未跟踪文件加入暂存区
+/// - `unstage`：`git reset -- <path>`——暂存变更退回工作区（暂存的新文件退回
+///   未跟踪）。不依赖 HEAD 存在：无提交的空仓库同样适用（`git restore
+///   --staged` 在无 HEAD 时报 "could not resolve HEAD"，故用 reset）。
+///
+/// 这是写操作（改写 index），与 `peri/shell` 同类但仅限单文件 git 命令：
+/// spawn 执行、5s 超时、不持 sessions 锁、不创建会话、不经 agent/LLM。
+/// 失败返回 Err（携带 git stderr），由客户端 toast 展示——与只读 RPC 返回
+/// 空结果的展示语义不同。
+pub(crate) async fn handle_git_stage_request(params: &Value) -> Result<Value, AcpError> {
+    let cwd = params
+        .get("cwd")
+        .and_then(|v| v.as_str())
+        .unwrap_or(".")
+        .to_string();
+    let path = params
+        .get("path")
+        .and_then(|v| v.as_str())
+        .unwrap_or("")
+        .trim()
+        .to_string();
+    if path.is_empty() {
+        return Err(AcpError::new(-32602, "peri/git_stage: missing `path`"));
+    }
+    let action = params
+        .get("action")
+        .and_then(|v| v.as_str())
+        .unwrap_or("")
+        .to_string();
+    let (program, args): (&str, &[&str]) = match action.as_str() {
+        "add" => ("git add", &["--", path.as_str()]),
+        "unstage" => ("git reset", &["--", path.as_str()]),
+        _ => {
+            return Err(AcpError::new(
+                -32602,
+                "peri/git_stage: `action` must be \"add\" or \"unstage\"",
+            ));
+        }
+    };
+
+    let mut command = peri_middlewares::process::shell_command(program, args);
+    command
+        .current_dir(&cwd)
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped())
+        .kill_on_drop(true);
+    #[cfg(unix)]
+    {
+        // 使 bash 成为进程组组长——超时 kill 时连带子进程，避免孤儿进程存活
+        command.process_group(0);
+    }
+
+    let child = match command.spawn() {
+        Ok(c) => c,
+        Err(_) => return Err(AcpError::new(-32603, "peri/git_stage: 无法启动 git")),
+    };
+    let pid = child.id();
+    let output = match tokio::time::timeout(
+        std::time::Duration::from_secs(5),
+        child.wait_with_output(),
+    )
+    .await
+    {
+        Ok(Ok(out)) => out,
+        Ok(Err(_)) => return Err(AcpError::new(-32603, "peri/git_stage: 执行失败")),
+        Err(_) => {
+            // 超时：显式杀进程组兜底（kill_on_drop 只杀直接子进程）
+            if let Some(pid) = pid {
+                peri_middlewares::process::kill_process_group(pid, "KILL");
+            }
+            return Err(AcpError::new(-32603, "peri/git_stage: 执行超时"));
+        }
+    };
+    if !output.status.success() {
+        let err = String::from_utf8_lossy(&output.stderr).trim().to_string();
+        let msg = if err.is_empty() {
+            "git 命令执行失败".to_string()
+        } else {
+            err
+        };
+        return Err(AcpError::new(-32603, format!("peri/git_stage: {msg}")));
+    }
+    Ok(serde_json::json!({ "ok": true }))
+}
+
+/// `peri/git_commit`：web 客户端"变更"面板提交已暂存更改。
+///
+/// 参数 `{ "cwd"?: string, "message": string }`（cwd 默认 `"."`）。
+/// 执行 `git commit -m <message>`——message 作为**字面参数**经 shell 转义
+/// （`shell_command` 单引号包裹），不做任何 shell 拼接；只提交已暂存内容
+/// （与 `peri/git_stage` 的 add 组合使用）。成功返回
+/// `{ "ok": true, "output": <git stdout 首行，形如 `[main abc1234] msg`> }`；
+/// 失败（无暂存内容 / 未配置 user 身份 / 非仓库 / 超时）返回 Err 携带 git
+/// stderr，由客户端 toast 展示。与 `peri/git_stage` 相同：写操作、spawn 执行、
+/// 不持 sessions 锁、不创建会话、不经 agent/LLM。超时放宽到 15s——commit 可能
+/// 触发 pre-commit 钩子，5s 不足以覆盖常见钩子耗时。
+pub(crate) async fn handle_git_commit_request(params: &Value) -> Result<Value, AcpError> {
+    let cwd = params
+        .get("cwd")
+        .and_then(|v| v.as_str())
+        .unwrap_or(".")
+        .to_string();
+    let message = params
+        .get("message")
+        .and_then(|v| v.as_str())
+        .unwrap_or("")
+        .trim()
+        .to_string();
+    if message.is_empty() {
+        return Err(AcpError::new(-32602, "peri/git_commit: missing `message`"));
+    }
+
+    let mut command = peri_middlewares::process::shell_command("git commit", &["-m", message.as_str()]);
+    command
+        .current_dir(&cwd)
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped())
+        .kill_on_drop(true);
+    #[cfg(unix)]
+    {
+        // 使 bash 成为进程组组长——超时 kill 时连带子进程，避免孤儿进程存活
+        command.process_group(0);
+    }
+
+    let child = match command.spawn() {
+        Ok(c) => c,
+        Err(_) => return Err(AcpError::new(-32603, "peri/git_commit: 无法启动 git")),
+    };
+    let pid = child.id();
+    let output = match tokio::time::timeout(
+        std::time::Duration::from_secs(15),
+        child.wait_with_output(),
+    )
+    .await
+    {
+        Ok(Ok(out)) => out,
+        Ok(Err(_)) => return Err(AcpError::new(-32603, "peri/git_commit: 执行失败")),
+        Err(_) => {
+            // 超时：显式杀进程组兜底（kill_on_drop 只杀直接子进程）
+            if let Some(pid) = pid {
+                peri_middlewares::process::kill_process_group(pid, "KILL");
+            }
+            return Err(AcpError::new(-32603, "peri/git_commit: 执行超时"));
+        }
+    };
+    if !output.status.success() {
+        let err = String::from_utf8_lossy(&output.stderr).trim().to_string();
+        let msg = if err.is_empty() {
+            "git 命令执行失败".to_string()
+        } else {
+            err
+        };
+        return Err(AcpError::new(-32603, format!("peri/git_commit: {msg}")));
+    }
+    let out = String::from_utf8_lossy(&output.stdout).trim().to_string();
+    Ok(serde_json::json!({ "ok": true, "output": out }))
 }
 
 /// `peri/git_diff`：web 客户端"变更"面板查看单文件 diff 内容。
