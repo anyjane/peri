@@ -1352,6 +1352,223 @@ async fn query_git_branch(cwd: &str) -> Option<String> {
     }
 }
 
+/// `peri/git_status`：web 客户端"变更"面板查询当前工作区 git 修改清单。
+///
+/// 参数 `{ "cwd"?: string }`（默认 `"."`，语义与 `peri/git_info` 一致）。
+/// 纯展示用途：非 git 仓库 / git 缺失 / 超时 / 非零退出一律返回
+/// `{ "changes": [] }` 而非 Err——客户端据此隐藏变更面板。与 `peri/git_info`
+/// 相同：不持有 sessions 锁、不创建会话、不经 agent/LLM。
+pub(crate) async fn handle_git_status_request(params: &Value) -> Result<Value, AcpError> {
+    let cwd = params
+        .get("cwd")
+        .and_then(|v| v.as_str())
+        .unwrap_or(".")
+        .to_string();
+    let changes = query_git_status(&cwd).await;
+    Ok(serde_json::json!({ "changes": changes }))
+}
+
+/// 在 `cwd` 下执行 `git status --porcelain=v1`，解析修改清单。
+///
+/// 与 `query_git_branch` 相同的轻量探测语义：git 缺失 / 非仓库 / 超时 /
+/// 非零退出均返回空清单。porcelain v1 每行 `XY PATH`（X=暂存区状态、
+/// Y=工作区状态、`?`=未跟踪），重命名/复制为 `XY ORIG -> NEW`。含空格或
+/// 特殊字符的路径会被 git C 风格引号包裹（`"..."`）——展示型功能原样透传。
+async fn query_git_status(cwd: &str) -> Vec<Value> {
+    let mut command = peri_middlewares::process::shell_command("git status --porcelain=v1", &[]);
+    command
+        .current_dir(cwd)
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::null())
+        .kill_on_drop(true);
+    #[cfg(unix)]
+    {
+        // 使 bash 成为进程组组长——超时 kill 时连带子进程，避免孤儿进程存活
+        command.process_group(0);
+    }
+
+    let child = match command.spawn() {
+        Ok(c) => c,
+        Err(_) => return Vec::new(),
+    };
+    let pid = child.id();
+    let output = match tokio::time::timeout(
+        std::time::Duration::from_secs(5),
+        child.wait_with_output(),
+    )
+    .await
+    {
+        Ok(Ok(out)) => out,
+        Ok(Err(_)) => return Vec::new(),
+        Err(_) => {
+            // 超时：显式杀进程组兜底（kill_on_drop 只杀直接子进程）
+            if let Some(pid) = pid {
+                peri_middlewares::process::kill_process_group(pid, "KILL");
+            }
+            return Vec::new();
+        }
+    };
+    if !output.status.success() {
+        return Vec::new();
+    }
+
+    let text = String::from_utf8_lossy(&output.stdout);
+    let mut changes = Vec::new();
+    for line in text.lines() {
+        // 行格式 `XY PATH`：X/Y 各 1 字符（可为空格），索引 2 必为空格。
+        let bytes = line.as_bytes();
+        if bytes.len() < 3 || bytes[2] != b' ' {
+            continue;
+        }
+        let x = &line[0..1];
+        let y = &line[1..2];
+        let mut path = &line[3..];
+        let mut renamed_from = None;
+        // 重命名/复制（R/C）：porcelain v1 无 -z 时以 ` -> ` 分隔 ORIG 与 NEW
+        if (x == "R" || x == "C" || y == "R" || y == "C")
+            && let Some(sep) = path.find(" -> ")
+        {
+            renamed_from = Some(path[..sep].to_string());
+            path = &path[sep + 4..];
+        }
+        changes.push(serde_json::json!({
+            "path": path,
+            "x": x,
+            "y": y,
+            "renamed_from": renamed_from,
+        }));
+    }
+    changes
+}
+
+/// `peri/git_diff`：web 客户端"变更"面板查看单文件 diff 内容。
+///
+/// 参数 `{ "cwd"?: string, "path": string, "staged"?: bool, "untracked"?: bool }`
+/// （cwd 默认 `"."`，path 相对 cwd 解析，语义与 `session/read_file` 一致）。
+/// - 已跟踪：`git diff -- <path>`（工作区）/ `git diff --cached -- <path>`（暂存）
+/// - 未跟踪：无版本库基线，服务端读取文件内容合成全量新增 unified diff
+///   （`--- /dev/null` + 每行 `+` 前缀），避免 `--no-index /dev/null` 的跨平台问题
+/// - 输出按字符上限截断（`truncated: true`）；超时/失败返回 `{diff: "", truncated: false}`
+///   而非 Err（纯展示用途）。与 `peri/git_info` 相同：不持 sessions 锁、不创建会话、
+///   不经 agent/LLM，只读不改写工作区。
+pub(crate) async fn handle_git_diff_request(params: &Value) -> Result<Value, AcpError> {
+    let cwd = params
+        .get("cwd")
+        .and_then(|v| v.as_str())
+        .unwrap_or(".")
+        .to_string();
+    let path = params
+        .get("path")
+        .and_then(|v| v.as_str())
+        .unwrap_or("")
+        .to_string();
+    if path.is_empty() {
+        return Ok(serde_json::json!({ "diff": "", "truncated": false }));
+    }
+    let staged = params.get("staged").and_then(|v| v.as_bool()).unwrap_or(false);
+    let untracked = params.get("untracked").and_then(|v| v.as_bool()).unwrap_or(false);
+
+    if untracked {
+        let (diff, truncated) = synth_untracked_diff(&cwd, &path).await;
+        return Ok(serde_json::json!({ "diff": diff, "truncated": truncated }));
+    }
+
+    let path_ref = path.as_str();
+    let diff_args: &[&str] = if staged {
+        &["--cached", "--", path_ref]
+    } else {
+        &["--", path_ref]
+    };
+    let mut command = peri_middlewares::process::shell_command("git diff", diff_args);
+    command
+        .current_dir(cwd)
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::null())
+        .kill_on_drop(true);
+    #[cfg(unix)]
+    {
+        command.process_group(0);
+    }
+
+    let child = match command.spawn() {
+        Ok(c) => c,
+        Err(_) => return Ok(serde_json::json!({ "diff": "", "truncated": false })),
+    };
+    let pid = child.id();
+    let output = match tokio::time::timeout(
+        std::time::Duration::from_secs(5),
+        child.wait_with_output(),
+    )
+    .await
+    {
+        Ok(Ok(out)) => out,
+        Ok(Err(_)) => return Ok(serde_json::json!({ "diff": "", "truncated": false })),
+        Err(_) => {
+            if let Some(pid) = pid {
+                peri_middlewares::process::kill_process_group(pid, "KILL");
+            }
+            return Ok(serde_json::json!({ "diff": "", "truncated": false }));
+        }
+    };
+    if !output.status.success() {
+        // pathspec 不匹配（如 cwd 为仓库子目录时）或无差异：空 diff
+        return Ok(serde_json::json!({ "diff": "", "truncated": false }));
+    }
+
+    let text = String::from_utf8_lossy(&output.stdout);
+    let truncated = text.chars().count() > GIT_DIFF_CAP_CHARS;
+    let mut diff: String = text.chars().take(GIT_DIFF_CAP_CHARS).collect();
+    if truncated {
+        diff.push_str("\n... (diff 已截断)\n");
+    }
+    Ok(serde_json::json!({ "diff": diff, "truncated": truncated }))
+}
+
+/// 单文件 diff 输出字符上限（超出标记 truncated，避免大文件拖垮 WebSocket 帧/DOM）。
+const GIT_DIFF_CAP_CHARS: usize = 200_000;
+
+/// 读取未跟踪文件内容并合成"全量新增" unified diff（`git diff` 不展示未跟踪文件）。
+///
+/// 路径相对 cwd；读取失败（目录/不存在）返回空 diff 而非 Err。文件按
+/// `GIT_DIFF_CAP_CHARS` 上限读取，超出标记 truncated。末行无换行符时省略
+/// `\ No newline at end of file` 标注（展示型取舍）。
+async fn synth_untracked_diff(cwd: &str, path: &str) -> (String, bool) {
+    let full = std::path::Path::new(cwd).join(path);
+    let Ok(meta) = tokio::fs::metadata(&full).await else {
+        return (String::new(), false);
+    };
+    if !meta.is_file() {
+        // 未跟踪目录（porcelain 显示 `?? dir/`）：无可展示内容
+        return (String::new(), false);
+    }
+
+    let mut buf = Vec::new();
+    let truncated = match tokio::fs::File::open(&full).await {
+        Ok(f) => {
+            use tokio::io::AsyncReadExt;
+            let mut reader = f.take((GIT_DIFF_CAP_CHARS + 1) as u64);
+            match reader.read_to_end(&mut buf).await {
+                Ok(n) => n > GIT_DIFF_CAP_CHARS,
+                Err(_) => return (String::new(), false),
+            }
+        }
+        Err(_) => return (String::new(), false),
+    };
+
+    let text = String::from_utf8_lossy(&buf);
+    let body: Vec<&str> = text.lines().collect();
+    let mut diff = String::new();
+    diff.push_str("--- /dev/null\n");
+    diff.push_str(&format!("+++ b/{path}\n"));
+    diff.push_str(&format!("@@ -0,0 +1,{} @@\n", body.len()));
+    for ln in &body {
+        diff.push('+');
+        diff.push_str(ln);
+        diff.push('\n');
+    }
+    (diff, truncated)
+}
+
 /// Adapts `&dyn AcpTransport` into a `ReplaySender` for the TUI path.
 struct TuiReplaySender<'a> {
     transport: &'a dyn peri_acp::transport::AcpTransport,

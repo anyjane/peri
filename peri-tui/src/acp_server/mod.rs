@@ -454,6 +454,36 @@ pub async fn run_acp_server(
                         };
                         let _ = transport.send_response(id, result).await;
                     });
+                } else if method == "peri/git_status" {
+                    // Web 客户端"变更"面板查询当前工作区 git 修改清单。只读轻量
+                    // 探测（5s 超时），spawn 执行不阻塞 ACP 循环、不持 sessions 锁、
+                    // 不创建会话、不经 agent/LLM。结果以同步响应返回。
+                    let transport = Arc::clone(&transport);
+                    let git_cancel = connection_cancel.clone();
+                    tokio::spawn(async move {
+                        let result = tokio::select! {
+                            r = requests::handle_git_status_request(&params) => r,
+                            _ = git_cancel.cancelled() => {
+                                Err(AcpError::new(-32800, "peri/git_status: connection closed"))
+                            }
+                        };
+                        let _ = transport.send_response(id, result).await;
+                    });
+                } else if method == "peri/git_diff" {
+                    // Web 客户端"变更"面板查看单文件 diff 内容。只读（仅 git diff /
+                    // 读文件，不改写工作区），5s 超时，spawn 执行不阻塞 ACP 循环、
+                    // 不持 sessions 锁、不创建会话、不经 agent/LLM。同步响应返回。
+                    let transport = Arc::clone(&transport);
+                    let git_cancel = connection_cancel.clone();
+                    tokio::spawn(async move {
+                        let result = tokio::select! {
+                            r = requests::handle_git_diff_request(&params) => r,
+                            _ = git_cancel.cancelled() => {
+                                Err(AcpError::new(-32800, "peri/git_diff: connection closed"))
+                            }
+                        };
+                        let _ = transport.send_response(id, result).await;
+                    });
                 } else {
                     let result = if method == "workspace/open" {
                         // workspace/open 的 switcher 实现会调用 cancel_all_inflight()

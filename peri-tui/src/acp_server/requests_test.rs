@@ -860,3 +860,159 @@ async fn test_git_info_缺省cwd返回结构() {
     let value = result.expect("缺省 cwd 不应返回 Err");
     assert!(value.get("branch").is_some(), "响应应含 branch 字段");
 }
+
+// ── peri/git_status：变更面板修改清单 ────────────────────────────────────────
+
+/// 在临时目录初始化 git 仓库并返回句柄。
+fn git_repo() -> tempfile::TempDir {
+    let tmp = tempfile::TempDir::new().unwrap();
+    let init = std::process::Command::new("git")
+        .args(["init", "-q"])
+        .current_dir(tmp.path())
+        .output()
+        .expect("git init 应可执行（测试环境需安装 git）");
+    assert!(init.status.success(), "git init 失败: {:?}", init);
+    tmp
+}
+
+/// 在仓库内执行 git 命令并断言成功。
+fn git_run(tmp: &tempfile::TempDir, args: &[&str]) {
+    let out = std::process::Command::new("git")
+        .args(args)
+        .current_dir(tmp.path())
+        .output()
+        .unwrap();
+    assert!(out.status.success(), "git {:?} 失败: {:?}", args, out);
+}
+
+/// add -A 后提交（测试环境 git 无全局 user 配置，逐命令注入身份）。
+fn git_commit_all(tmp: &tempfile::TempDir, msg: &str) {
+    git_run(tmp, &["add", "-A"]);
+    git_run(
+        tmp,
+        &[
+            "-c", "user.email=test@test", "-c", "user.name=test",
+            "commit", "-q", "-m", msg,
+        ],
+    );
+}
+
+/// 修改文件：工作区状态 M（x=空格，y=M），path 正确。
+#[tokio::test]
+async fn test_git_status_修改文件返回变更清单() {
+    let tmp = git_repo();
+    std::fs::write(tmp.path().join("a.txt"), "one\ntwo\nthree\n").unwrap();
+    git_commit_all(&tmp, "init");
+    std::fs::write(tmp.path().join("a.txt"), "one\nTWO\nthree\n").unwrap();
+
+    let result = handle_git_status_request(&json!({ "cwd": tmp.path() })).await;
+    let value = result.expect("git_status 不应返回 Err");
+    let changes = value["changes"].as_array().expect("changes 应为数组");
+    assert_eq!(changes.len(), 1);
+    assert_eq!(changes[0]["path"], json!("a.txt"));
+    assert_eq!(changes[0]["x"], json!(" "));
+    assert_eq!(changes[0]["y"], json!("M"));
+}
+
+/// 未跟踪文件：?? 状态。
+#[tokio::test]
+async fn test_git_status_未跟踪文件返回问号() {
+    let tmp = git_repo();
+    std::fs::write(tmp.path().join("new.txt"), "hello\n").unwrap();
+
+    let value = handle_git_status_request(&json!({ "cwd": tmp.path() })).await.unwrap();
+    let changes = value["changes"].as_array().unwrap();
+    assert_eq!(changes.len(), 1);
+    assert_eq!(changes[0]["path"], json!("new.txt"));
+    assert_eq!(changes[0]["x"], json!("?"));
+    assert_eq!(changes[0]["y"], json!("?"));
+}
+
+/// 暂存后又改工作区：双状态 MM。
+#[tokio::test]
+async fn test_git_status_暂存后再次修改为双状态() {
+    let tmp = git_repo();
+    std::fs::write(tmp.path().join("a.txt"), "one\n").unwrap();
+    git_commit_all(&tmp, "init");
+    std::fs::write(tmp.path().join("a.txt"), "TWO\n").unwrap();
+    git_run(&tmp, &["add", "a.txt"]);
+    std::fs::write(tmp.path().join("a.txt"), "THREE\n").unwrap();
+
+    let value = handle_git_status_request(&json!({ "cwd": tmp.path() })).await.unwrap();
+    let changes = value["changes"].as_array().unwrap();
+    assert_eq!(changes[0]["x"], json!("M"));
+    assert_eq!(changes[0]["y"], json!("M"));
+}
+
+/// 非 git 仓库目录：changes 为空数组（而非 Err）。
+#[tokio::test]
+async fn test_git_status_非仓库目录返回空() {
+    let tmp = tempfile::TempDir::new().unwrap();
+    let value = handle_git_status_request(&json!({ "cwd": tmp.path() })).await.unwrap();
+    assert_eq!(value["changes"], json!([]));
+}
+
+// ── peri/git_diff：单文件 diff 内容 ──────────────────────────────────────────
+
+/// 修改文件：返回含 hunk 头与 +/- 行的 unified diff。
+#[tokio::test]
+async fn test_git_diff_修改文件返回unified() {
+    let tmp = git_repo();
+    std::fs::write(tmp.path().join("a.txt"), "one\ntwo\nthree\n").unwrap();
+    git_commit_all(&tmp, "init");
+    std::fs::write(tmp.path().join("a.txt"), "one\nTWO\nthree\n").unwrap();
+
+    let value =
+        handle_git_diff_request(&json!({ "cwd": tmp.path(), "path": "a.txt" })).await.unwrap();
+    let diff = value["diff"].as_str().unwrap();
+    assert!(diff.contains("@@"), "应含 hunk 头: {diff}");
+    assert!(diff.contains("-two"), "应含删除行: {diff}");
+    assert!(diff.contains("+TWO"), "应含新增行: {diff}");
+    assert_eq!(value["truncated"], json!(false));
+}
+
+/// 未跟踪文件：合成 `--- /dev/null` 全量新增 diff（不依赖 /dev/null 跨平台）。
+#[tokio::test]
+async fn test_git_diff_未跟踪文件合成全量新增() {
+    let tmp = git_repo();
+    std::fs::write(tmp.path().join("new.txt"), "hello\nworld\n").unwrap();
+
+    let value = handle_git_diff_request(&json!({
+        "cwd": tmp.path(), "path": "new.txt", "untracked": true
+    }))
+    .await
+    .unwrap();
+    let diff = value["diff"].as_str().unwrap();
+    assert!(diff.starts_with("--- /dev/null"), "应以 /dev/null 开头: {diff}");
+    assert!(diff.contains("+hello"), "应含新增行: {diff}");
+    assert!(diff.contains("+world"), "应含新增行: {diff}");
+}
+
+/// 暂存区差异：staged=true 返回 `git diff --cached` 内容。
+#[tokio::test]
+async fn test_git_diff_暂存区返回已暂存差异() {
+    let tmp = git_repo();
+    std::fs::write(tmp.path().join("a.txt"), "one\n").unwrap();
+    git_commit_all(&tmp, "init");
+    std::fs::write(tmp.path().join("a.txt"), "two\n").unwrap();
+    git_run(&tmp, &["add", "a.txt"]);
+
+    let value = handle_git_diff_request(&json!({
+        "cwd": tmp.path(), "path": "a.txt", "staged": true
+    }))
+    .await
+    .unwrap();
+    let diff = value["diff"].as_str().unwrap();
+    assert!(diff.contains("+two"), "暂存 diff 应含新增行: {diff}");
+    assert!(diff.contains("-one"), "暂存 diff 应含删除行: {diff}");
+}
+
+/// 缺省参数（无 path/cwd）：不报错，返回空 diff。
+#[tokio::test]
+async fn test_git_diff_缺省参数返回空diff() {
+    let result = handle_git_diff_request(&json!({})).await;
+    let value = result.expect("缺省参数不应返回 Err");
+    assert_eq!(value["diff"], json!(""));
+    assert_eq!(value["truncated"], json!(false));
+}
+

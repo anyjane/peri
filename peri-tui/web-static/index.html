@@ -170,7 +170,9 @@
             #btn-toggle-right { margin-left: 4px; }
             #right-body { flex: 1; overflow: hidden; display: flex; flex-direction: column; }
             #files-pane { flex: 1; display: flex; flex-direction: column; min-height: 0; }
-            #file-search { margin: 8px; }
+            #file-toolbar { display: flex; gap: 6px; margin: 8px; align-items: center; }
+            #file-toolbar #file-search { flex: 1; min-width: 0; margin: 0; }
+            #btn-refresh-files { flex-shrink: 0; padding: 4px 10px; }
             #file-tree { flex: 1; overflow-y: auto; padding: 0 4px 8px; font-family: var(--mono); font-size: 12px; }
             .fnode { padding: 2px 6px; cursor: pointer; white-space: nowrap; display: flex; gap: 6px; }
             .fnode:hover { background: var(--panel2); }
@@ -186,6 +188,48 @@
             #editor-content .ln .no { color: var(--dim); min-width: 42px; text-align: right; padding-right: 10px;
                                      user-select: none; }
             #editor-content .ln .tx { white-space: pre; }
+
+            /* ── 变更面板（git status 清单 + unified diff 视图）── */
+            #changes-pane { flex: 1; display: none; flex-direction: column; min-height: 0; }
+            #changes-toolbar { display: flex; gap: 6px; margin: 8px; align-items: center; }
+            #btn-refresh-changes { flex-shrink: 0; padding: 4px 10px; }
+            #changes-count { font-size: 11px; color: var(--dim); }
+            #changes-list { flex: 1; overflow-y: auto; padding: 0 4px 8px; font-family: var(--mono);
+                            font-size: 12px; }
+            .cnode { padding: 2px 6px; cursor: pointer; white-space: nowrap; display: flex; gap: 6px;
+                     align-items: center; }
+            .cnode:hover { background: var(--panel2); }
+            .cnode .badge { display: inline-block; min-width: 20px; text-align: center; font-weight: 600;
+                            border-radius: 3px; flex-shrink: 0; }
+            .cnode .badge.M { color: #f0b429; }
+            .cnode .badge.A { color: var(--ok); }
+            .cnode .badge.D { color: var(--err); }
+            .cnode .badge.R { color: var(--accent); }
+            .cnode .badge.U { color: var(--err); }
+            .cnode .badge.q { color: var(--ok); }
+            .cnode .nm { flex: 1; overflow: hidden; text-overflow: ellipsis; }
+            .cnode .old { color: var(--dim); text-decoration: line-through; }
+            #diff-pane { flex: 1; display: none; flex-direction: column; min-height: 0; }
+            #diff-head { padding: 6px 10px; border-bottom: 1px solid var(--border); display: flex;
+                         gap: 8px; align-items: center; font-size: 12px; }
+            #diff-file { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis;
+                         white-space: nowrap; font-family: var(--mono); }
+            #diff-mode { display: flex; gap: 2px; flex-shrink: 0; }
+            #diff-mode .btn { padding: 2px 8px; font-size: 11px; }
+            #diff-mode .btn.active { background: #2f4a66; border-color: #4a6a8a; }
+            #diff-content { flex: 1; overflow: auto; font-family: var(--mono); font-size: 12px;
+                            padding: 4px 0; }
+            .dl { display: flex; gap: 8px; padding: 0 6px; min-height: 18px; }
+            .dl .no, .dl .nn { min-width: 3.4em; text-align: right; color: var(--dim); user-select: none;
+                               flex-shrink: 0; }
+            .dl .tx { flex: 1; white-space: pre-wrap; word-break: break-all; }
+            .dl.add { background: rgba(81, 207, 102, 0.10); }
+            .dl.add .tx { color: #8ce99a; }
+            .dl.del { background: rgba(255, 107, 107, 0.10); }
+            .dl.del .tx { color: #ffa8a8; }
+            .dl.hunk { background: var(--panel2); }
+            .dl.hunk .tx { color: var(--accent); }
+            .dl.meta .tx { color: var(--dim); }
 
             /* ── 状态栏 ── */
             #statusbar { display: flex; gap: 16px; padding: 4px 12px; background: var(--panel);
@@ -307,12 +351,16 @@
             <div class="panel" id="right">
                 <div id="right-tabs">
                     <div class="tab active" data-pane="files">文件</div>
+                    <div class="tab" data-pane="changes">变更</div>
                     <span class="spacer"></span>
                     <button class="btn" id="btn-collapse-right" title="折叠/展开右栏">»</button>
                 </div>
                 <div id="right-body">
                     <div id="files-pane">
-                        <input type="text" id="file-search" placeholder="文件名搜索…" />
+                        <div id="file-toolbar">
+                            <input type="text" id="file-search" placeholder="文件名搜索…" />
+                            <button class="btn" id="btn-refresh-files" title="刷新文件列表">↻</button>
+                        </div>
                         <div id="file-tree"></div>
                     </div>
                     <div id="editor-pane">
@@ -322,6 +370,21 @@
                             <button class="btn" id="btn-close-editor">关闭</button>
                         </div>
                         <div id="editor-content"></div>
+                    </div>
+                    <div id="changes-pane">
+                        <div id="changes-toolbar">
+                            <button class="btn" id="btn-refresh-changes" title="刷新变更列表">↻</button>
+                            <span id="changes-count"></span>
+                        </div>
+                        <div id="changes-list"></div>
+                    </div>
+                    <div id="diff-pane">
+                        <div id="diff-head">
+                            <span id="diff-file"></span>
+                            <span id="diff-mode"></span>
+                            <button class="btn" id="btn-close-diff" title="返回变更列表">← 返回</button>
+                        </div>
+                        <div id="diff-content"></div>
                     </div>
                 </div>
             </div>
@@ -740,6 +803,14 @@
             occupied: false,            // 连接被其他客户端占用（占用方离开、重连成功后复位）
             takeoverRequested: false,   // 用户已确认强制接管：下次重连携带 ?takeover=1
             busyPending: false,         // 占用确认框已弹出，等待用户决策期间暂停自动重连
+            // 变更面板：git status 清单 + diff 视图状态（右栏"变更"tab）
+            changes: [],                // peri/git_status 返回的修改清单
+            diffOpen: false,            // diff 视图是否打开（覆盖变更列表）
+            diffPath: null,             // 当前查看 diff 的文件路径
+            diffStaged: false,          // 看暂存区（git diff --cached）还是工作区
+            diffUntracked: false,       // 当前文件是否未跟踪（服务端合成全量新增 diff）
+            diffHasStaged: false,       // 该文件是否有暂存变更（决定模式切换按钮显隐）
+            diffHasWorktree: false,     // 该文件是否有工作区变更
         };
 
         // ═══════════════ 会话侧栏 ═══════════════
@@ -857,6 +928,7 @@
                     clearMessages();
                     $("main-title").textContent = "未选择会话";
                     refreshCwdBar();
+                    refreshChanges();
                     // 触发重连：服务端已换新 config，onclose 的 3s 自动重连为兜底，
                     // 这里立即重连（connect 内会清掉自动重连定时器）
                     Acp.ws.close();
@@ -962,6 +1034,7 @@
                 State.currentId = res.sessionId;
                 State.currentCwd = cwd;
                 refreshCwdBar();
+                refreshChanges();
                 onConfigOptions(res.configOptions);
                 clearMessages();
                 $("main-title").textContent = "新会话 " + String(res.sessionId).slice(0, 8);
@@ -980,6 +1053,7 @@
                 State.currentId = sid;
                 State.currentCwd = cwd || ".";
                 refreshCwdBar();
+                refreshChanges();
                 // 顶部标题：显示所加载会话的标题（列表数据优先，兜底显示 sessionId）
                 const sessInfo = State.sessions.find((s) => s.sessionId === sid);
                 $("main-title").textContent = (sessInfo && sessInfo.title) || "会话 " + String(sid).slice(0, 8);
@@ -1494,6 +1568,166 @@
         function showEditor(show) {
             $("files-pane").style.display = show ? "none" : "flex";
             $("editor-pane").style.display = show ? "flex" : "none";
+            // 文件查看器只属于"文件"tab：打开时收起变更/diff 面板
+            $("changes-pane").style.display = "none";
+            $("diff-pane").style.display = "none";
+        }
+
+        // ═══════════════ 变更面板：git 修改清单 + unified diff 视图 ═══════════════
+        // 数据源为服务端只读 RPC（peri/git_status / peri/git_diff，非仓库/失败返回空），
+        // 本地不引入 diff 库——unified diff 文本由 renderDiff 纯 DOM 解析渲染。
+        async function refreshChanges() {
+            try {
+                const cwd = (State.currentCwd && State.currentCwd !== ".") ? State.currentCwd : ".";
+                const res = await Acp.rpc("peri/git_status", { cwd }, "git_status");
+                State.changes = (res && res.changes) || [];
+                renderChanges();
+            } catch (e) { /* 连接类失败：保留上次清单，不打扰 */ }
+        }
+
+        function renderChanges() {
+            const el = $("changes-list");
+            const n = State.changes.length;
+            $("changes-count").textContent = n ? `${n} 处变更` : "";
+            if (!n) {
+                el.innerHTML = '<div style="color:var(--dim);padding:6px">无变更</div>';
+                return;
+            }
+            const sorted = [...State.changes].sort((a, b) => a.path.localeCompare(b.path));
+            el.innerHTML = "";
+            for (const c of sorted) {
+                const row = document.createElement("div");
+                row.className = "cnode";
+                // 徽标取主要状态：优先工作区（y），其次暂存（x）；未跟踪显示 ??
+                const st = c.y !== " " ? c.y : c.x;
+                const label = st === "?" ? "??" : st;
+                const cls = st === "M" ? "M" : st === "A" || st === "?" ? "A" : st === "D" ? "D"
+                    : st === "R" || st === "C" ? "R" : st === "U" ? "U" : "q";
+                const nm = (c.renamed_from
+                    ? `<span class="old">${esc(c.renamed_from)}</span> → ` : "") + esc(c.path);
+                row.innerHTML = `<span class="badge ${cls}">${label}</span><span class="nm">${nm}</span>`;
+                row.title = c.renamed_from ? `${c.renamed_from} -> ${c.path}` : c.path;
+                row.onclick = () => openDiff(c);
+                el.appendChild(row);
+            }
+        }
+
+        // 打开某文件的 diff 视图（覆盖变更列表，不切换 tab）
+        function openDiff(c) {
+            State.diffPath = c.path;
+            State.diffUntracked = c.x === "?" || c.y === "?";
+            State.diffHasStaged = c.x !== " " && c.x !== "?";
+            State.diffHasWorktree = c.y !== " " && c.y !== "?";
+            // 只有暂存变更时默认看暂存区（如 `A ` 新文件），否则看工作区
+            State.diffStaged = State.diffHasStaged && !State.diffHasWorktree;
+            State.diffOpen = true;
+            $("changes-pane").style.display = "none";
+            $("diff-pane").style.display = "flex";
+            $("diff-file").textContent = c.path + (State.diffUntracked ? " (未跟踪)" : "");
+            renderDiffMode();
+            loadDiff();
+        }
+
+        // 从 diff 视图返回变更列表（仍在"变更"tab 内）
+        function showChangesList() {
+            State.diffOpen = false;
+            $("changes-pane").style.display = "flex";
+            $("diff-pane").style.display = "none";
+        }
+
+        // 工作区/暂存 模式切换按钮：仅当文件同时有暂存与工作区变更时显示
+        function renderDiffMode() {
+            const el = $("diff-mode");
+            const showToggle = !State.diffUntracked && State.diffHasStaged && State.diffHasWorktree;
+            if (!showToggle) { el.innerHTML = ""; return; }
+            el.innerHTML =
+                `<button class="btn ${State.diffStaged ? "" : "active"}" data-mode="worktree">工作区</button>` +
+                `<button class="btn ${State.diffStaged ? "active" : ""}" data-mode="staged">已暂存</button>`;
+            el.querySelectorAll("button").forEach((b) => {
+                b.onclick = () => {
+                    State.diffStaged = b.dataset.mode === "staged";
+                    renderDiffMode();
+                    loadDiff();
+                };
+            });
+        }
+
+        async function loadDiff() {
+            const cwd = (State.currentCwd && State.currentCwd !== ".") ? State.currentCwd : ".";
+            const el = $("diff-content");
+            el.innerHTML = '<div style="color:var(--dim);padding:6px">加载中…</div>';
+            try {
+                const res = await Acp.rpc("peri/git_diff", {
+                    cwd,
+                    path: State.diffPath,
+                    staged: State.diffStaged,
+                    untracked: State.diffUntracked,
+                }, "git_diff");
+                el.innerHTML = renderDiff((res && res.diff) || "");
+                if (res && res.truncated) {
+                    const note = document.createElement("div");
+                    note.style.cssText = "color:var(--dim);padding:6px;font-size:11px";
+                    note.textContent = "（diff 已截断，仅显示前 200K 字符）";
+                    el.appendChild(note);
+                }
+            } catch (e) {
+                el.innerHTML = `<div style="color:var(--err);padding:6px">加载失败: ${esc(e && e.message)}</div>`;
+            }
+        }
+
+        // 解析 unified diff 文本为行式渲染：旧/新行号列 + 红绿行色（无外部依赖）。
+        // 元信息行（diff --git/index/---/+++ 等）须先于 +/- 分支判定，否则 `---`/`+++`
+        // 会被误判为删除/新增行。
+        function renderDiff(text) {
+            if (!text) return '<div style="color:var(--dim);padding:6px">无差异</div>';
+            const lines = text.split("\n");
+            // 丢弃末尾空行：diff 文本以 \n 结尾时 split 会多出幻影行（渲染成多余
+            // 上下文行并错误推进行号）
+            while (lines.length && lines[lines.length - 1] === "") lines.pop();
+            let oldNo = 0, newNo = 0; // 当前 hunk 内旧/新行号（hunk 头重置）
+            let html = "";
+            for (const raw of lines) {
+                if (raw.startsWith("@@")) {
+                    // `@@ -a[,b] +c[,d] @@`：重置行号
+                    const m = raw.match(/^@@ -(\d+)(?:,\d+)? \+(\d+)(?:,\d+)? @@/);
+                    if (m) { oldNo = +m[1]; newNo = +m[2]; }
+                    html += `<div class="dl hunk"><span class="no"></span><span class="nn"></span><span class="tx">${esc(raw)}</span></div>`;
+                } else if (raw.startsWith("diff --git") || raw.startsWith("index ") ||
+                           raw.startsWith("---") || raw.startsWith("+++") ||
+                           raw.startsWith("new file") || raw.startsWith("deleted file") ||
+                           raw.startsWith("similarity") || raw.startsWith("rename ") ||
+                           raw.startsWith("\\")) {
+                    html += `<div class="dl meta"><span class="no"></span><span class="nn"></span><span class="tx">${esc(raw)}</span></div>`;
+                } else if (raw.startsWith("+")) {
+                    html += `<div class="dl add"><span class="no"></span><span class="nn">${newNo || ""}</span><span class="tx">${esc(raw)}</span></div>`;
+                    if (newNo) newNo++;
+                } else if (raw.startsWith("-")) {
+                    html += `<div class="dl del"><span class="no">${oldNo || ""}</span><span class="nn"></span><span class="tx">${esc(raw)}</span></div>`;
+                    if (oldNo) oldNo++;
+                } else {
+                    html += `<div class="dl ctx"><span class="no">${oldNo || ""}</span><span class="nn">${newNo || ""}</span><span class="tx">${esc(raw)}</span></div>`;
+                    if (oldNo) oldNo++;
+                    if (newNo) newNo++;
+                }
+            }
+            return html;
+        }
+
+        // 右栏 tab 内容切换：文件树 / 变更清单（diff 视图是变更 tab 的子视图）
+        function showRightPane(pane) {
+            const files = pane === "files";
+            $("files-pane").style.display = files ? "flex" : "none";
+            $("editor-pane").style.display = "none";
+            const changes = pane === "changes";
+            if (changes) {
+                // diff 视图打开期间保持显示（返回按钮回到清单）
+                $("changes-pane").style.display = State.diffOpen ? "none" : "flex";
+                $("diff-pane").style.display = State.diffOpen ? "flex" : "none";
+                refreshChanges();
+            } else {
+                $("changes-pane").style.display = "none";
+                $("diff-pane").style.display = "none";
+            }
         }
 
         function copyReference() {
@@ -1821,6 +2055,7 @@
                 } else {
                     State.currentCwd = cwd;
                     refreshCwdBar();
+                    refreshChanges();
                     refreshFileTree();
                     renderSessionList();
                 }
@@ -1845,8 +2080,16 @@
                         n.onclick = () => openFile(n.dataset.path));
                 } catch { /* ignore */ }
             };
+            // 手动刷新文件树：清空搜索词后重载当前目录（文件变更后立即生效）
+            $("btn-refresh-files").onclick = () => {
+                if ($("file-search").value.trim()) $("file-search").value = "";
+                refreshFileTree();
+            };
             $("btn-copy-ref").onclick = copyReference;
             $("btn-close-editor").onclick = () => showEditor(false);
+            // 变更面板：刷新清单 / 返回清单（diff 视图 → 变更列表）
+            $("btn-refresh-changes").onclick = () => { refreshChanges(); };
+            $("btn-close-diff").onclick = showChangesList;
             $("model-select").onchange = (e) => switchModel(e.target.value);
             const chkExpand = $("chk-expand-thinking");
             chkExpand.checked = State.autoExpandThinking;
@@ -1965,13 +2208,12 @@
             $("btn-toggle-right").onclick = toggleRightPanel;
             $("btn-expand-right").onclick = toggleRightPanel;
             setupRightResize();
-            // 右栏仅保留"文件"标签页（上下文面板已移除，其内容与底部状态栏重复）
+            // 右栏 tab：文件树 / 变更清单（diff 视图为变更 tab 的子视图）
             document.querySelectorAll("#right-tabs .tab").forEach((tab) => {
                 tab.onclick = () => {
                     document.querySelectorAll("#right-tabs .tab").forEach((t) => t.classList.remove("active"));
                     tab.classList.add("active");
-                    $("files-pane").style.display = tab.dataset.pane === "files" ? "flex" : "none";
-                    $("editor-pane").style.display = "none";
+                    showRightPane(tab.dataset.pane);
                 };
             });
         }
@@ -2179,6 +2421,7 @@
                 await refreshCwdBar().catch(() => {});
                 await refreshSessions().catch(() => {});
                 await refreshFileTree().catch(() => {});
+                await refreshChanges().catch(() => {});
                 // 重连后的会话连续性：服务端 SessionRegistry 为进程级（断线不清空），
                 // 重连后 session/load 复用同一份会话状态并恢复消息视图。
                 if (State.currentId) {
