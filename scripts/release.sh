@@ -149,6 +149,17 @@ else
     fi
     info "  版本号已更新为 ${CYAN}${VERSION}${NC}"
 
+    # 刷新 Cargo.lock：workspace 版本变更后，lock 中成员 crate 的 version 字段
+    # 仍钉在旧值（如 0.2.0），不刷新会导致发布 commit/tag 携带 stale lock，
+    # checkout 后首次 build 即弄脏工作区。`cargo update -w` 只重解析 workspace
+    # 成员，不动依赖版本（比全量 check 快，且不编译）。
+    info "  运行 cargo update -w 刷新 Cargo.lock..."
+    cargo update -w > /dev/null 2>&1 || {
+        error "Cargo.lock 刷新失败（cargo update -w）"
+        exit 1
+    }
+    info "  ✅ Cargo.lock 已刷新"
+
     # 跑 cargo check 轻量验证（只查 workspace 根 crate，避免全量构建）
     # 注意：有些 crate 可能 workspace = true 继承版本，检查不会报错
     info "  运行 cargo verify-project 确认 Cargo.toml 合法..."
@@ -168,10 +179,17 @@ COMMIT_MSG="chore: bump ${SCOPE_MSG} version to ${VERSION}"
 
 if $DRY_RUN; then
     info "  [dry-run] git add ${TARGET_FILE}"
+    if [[ "$PREFIX" == "agent" ]]; then
+        info "  [dry-run] git add Cargo.lock"
+    fi
     info "  [dry-run] git commit -m \"${COMMIT_MSG}\""
     info "  [dry-run] git tag -a ${TAG} -m \"${TAG}\""
 else
     git add "$TARGET_FILE"
+    # workspace 版本 bump 会刷新 Cargo.lock（agent 前缀），随版本提交一起发布
+    if [[ "$PREFIX" == "agent" ]]; then
+        git add Cargo.lock
+    fi
     git commit -m "$COMMIT_MSG"
     git tag -a "$TAG" -m "$TAG"
     info "  已创建 commit + tag: ${CYAN}${TAG}${NC}"

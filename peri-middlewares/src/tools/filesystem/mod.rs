@@ -15,7 +15,7 @@ pub use edit::EditFileTool;
 pub use folder::FolderOperationsTool;
 pub use glob::GlobFilesTool;
 pub use grep::GrepTool;
-pub use list_files::{FileEntry, list_files_structured, MAX_LIST_FILES};
+pub use list_files::{list_files_structured, FileEntry, ListFilesOutput, MAX_LIST_FILES};
 pub use read::ReadFileTool;
 pub use write::WriteFileTool;
 pub use write_sandbox::WriteSandboxTool;
@@ -70,6 +70,17 @@ pub(crate) fn should_skip_dir(name: &str) -> bool {
             | ".output"
             | "worktrees"
     )
+}
+
+/// walkdir `filter_entry` 谓词（glob/folder/list_files 共用）：跳过忽略名单中的
+/// 子目录；**depth-0 根目录不参与**——根名恰为 target/.cache 等时不得把整棵
+/// 遍历过滤为空（此前 glob/list_files 缺失深度防护、三处实现语义漂移）。
+pub(crate) fn walk_filter_entry(e: &walkdir::DirEntry) -> bool {
+    if e.file_type().is_dir() && e.depth() > 0 {
+        !should_skip_dir(&e.file_name().to_string_lossy())
+    } else {
+        true
+    }
 }
 
 #[cfg(test)]

@@ -189,24 +189,28 @@ pub enum MiddlewareHook {
 ///
 /// 历史名 `AgentEvent`，因与 `peri-tui::app::events::AgentEvent` 同名造成歧义，
 /// 重命名为 `ExecutorEvent`（更准确地反映其作为 executor 层事件类型的角色）。
-/// serde tag/content 序列化不含 enum 名，wire format 零变化。
+/// serde tag/content 序列化不含 enum 名；WebUI 功能新增的 `message_id` 字段
+/// 带 `#[serde(default)]`，旧记录反序列化仍兼容。
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 #[serde(tag = "type", content = "value", rename_all = "snake_case")]
 pub enum ExecutorEvent {
     /// AI 推理内容（reasoning/思考过程），携带所属 AI 消息的 message_id
     AiReasoning {
+        #[serde(default)]
         message_id: crate::messages::MessageId,
         text: String,
         source_agent_id: Option<String>,
     },
     /// LLM 输出最终文字（非流式，整段答案），携带所属 AI 消息的 message_id
     TextChunk {
+        #[serde(default)]
         message_id: crate::messages::MessageId,
         chunk: String,
         source_agent_id: Option<String>,
     },
     /// 工具调用开始（工具名 + 参数），携带所属 AI 消息的 message_id
     ToolStart {
+        #[serde(default)]
         message_id: crate::messages::MessageId,
         tool_call_id: String,
         name: String,
@@ -215,6 +219,7 @@ pub enum ExecutorEvent {
     },
     /// 工具调用结束（结果或错误），携带所属 AI 消息的 message_id
     ToolEnd {
+        #[serde(default)]
         message_id: crate::messages::MessageId,
         tool_call_id: String,
         name: String,

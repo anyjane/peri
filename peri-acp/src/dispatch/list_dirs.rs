@@ -5,21 +5,15 @@
 //! 供前端以当前目录为 base 向上(`..`)/向下逐级导航。
 //!
 //! 复用 `list_files_structured` 的 ignore/隐藏目录过滤（should_skip_dir），
-//! 只保留 `is_dir` 条目。
-
-use std::path::{Path, PathBuf};
+//! 只保留 `is_dir` 条目。路径解析统一走 `super::resolve_base`（本地全盘可浏览）。
 
 use peri_middlewares::tools::filesystem::list_files_structured;
 
+use super::resolve_base;
+
 /// `workspace/list_dirs`：返回指定目录的直接子目录列表。
 pub fn list_dirs(cwd: &str, path: Option<&str>) -> Result<serde_json::Value, String> {
-    let base = match path {
-        Some(p) => Path::new(cwd).join(p),
-        None => PathBuf::from(cwd),
-    };
-    let canonical = base
-        .canonicalize()
-        .map_err(|e| format!("cannot access {}: {e}", path.unwrap_or(".")))?;
+    let canonical = resolve_base(cwd, path)?;
     if !canonical.is_dir() {
         return Err(format!("not a directory: {}", canonical.display()));
     }
@@ -30,6 +24,7 @@ pub fn list_dirs(cwd: &str, path: Option<&str>) -> Result<serde_json::Value, Str
         .map(|p| p.to_string_lossy().to_string());
 
     let dirs: Vec<serde_json::Value> = list_files_structured(&canonical, Some(1), None)
+        .entries
         .into_iter()
         .filter(|e| e.is_dir)
         .map(|e| {
@@ -50,6 +45,7 @@ pub fn list_dirs(cwd: &str, path: Option<&str>) -> Result<serde_json::Value, Str
 #[cfg(test)]
 mod tests {
     use std::fs;
+    use std::path::Path;
 
     use super::*;
 
@@ -76,12 +72,12 @@ mod tests {
         let names: Vec<&str> = dirs.iter().filter_map(|d| d["name"].as_str()).collect();
         assert!(names.contains(&"src"), "src 子目录应被列出");
         assert!(names.contains(&"docs"), "docs 子目录应被列出");
-        assert!(!names.contains(&"target"), "target 应被 should_skip_dir 过滤");
-        assert!(!names.contains(&"node_modules"), "node_modules 应被过滤");
         assert!(
-            !names.contains(&"Cargo.toml"),
-            "文件不应被列为目录"
+            !names.contains(&"target"),
+            "target 应被 should_skip_dir 过滤"
         );
+        assert!(!names.contains(&"node_modules"), "node_modules 应被过滤");
+        assert!(!names.contains(&"Cargo.toml"), "文件不应被列为目录");
 
         // dirs[].path 为绝对路径，可再次传入 list_dirs
         let src = dirs.iter().find(|d| d["name"] == "src").unwrap();
@@ -132,7 +128,10 @@ mod tests {
         fs::write(&file, "hello").unwrap();
         let file_str = file.to_str().unwrap();
         let err = list_dirs(dir.path().to_str().unwrap(), Some(file_str)).unwrap_err();
-        assert!(err.contains("not a directory"), "文件路径应报 not a directory: {err}");
+        assert!(
+            err.contains("not a directory"),
+            "文件路径应报 not a directory: {err}"
+        );
         assert!(err.contains(file_str), "错误应指明传入的文件路径: {err}");
     }
 }

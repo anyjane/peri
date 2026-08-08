@@ -29,6 +29,12 @@ impl Drop for TracingGuard {
 /// 保证幂等：只有第一次调用真正安装，后续调用静默跳过。
 static INITIALIZED: OnceLock<()> = OnceLock::new();
 
+/// 控制台输出开关。任何路径调用 [`init_tracing_console`] 都会置 true；
+/// 控制台层运行时按此开关决定是否写 stderr。subscriber 只安装一次，但层
+/// 的过滤是动态的——即使先安装了仅文件输出的订阅者，后续再请求控制台也能
+/// 生效，避免「先调 file-only init 再调 console init 时控制台被静默禁用」。
+static CONSOLE_ENABLED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
 /// 初始化 tracing，输出到日志文件（TUI 模式下避免干扰界面）。
 ///
 /// 日志使用 `tracing-appender` 按天轮转，保留最近 5 个轮转文件。
@@ -48,19 +54,15 @@ pub fn init_tracing_console(service_name: &str) -> TracingGuard {
 }
 
 fn init_guard(service_name: &str, console: bool) {
-    // `get_or_init` 保证 install 至多执行一次；先查 `get()` 仅为记录跳过日志。
-    if INITIALIZED.get().is_none() {
-        let _ = INITIALIZED.get_or_init(|| install(service_name, console));
-    } else {
-        tracing::debug!(
-            service_name,
-            console,
-            "tracing already initialized; skip (first call wins)"
-        );
+    if console {
+        CONSOLE_ENABLED.store(true, std::sync::atomic::Ordering::SeqCst);
     }
+    // 控制台开关在 install 之外更新：即便 subscriber 已安装（首次为 file-only），
+    // 后续 console 请求也能即时开启 stderr 输出（层过滤器运行时读取开关）。
+    let _ = INITIALIZED.get_or_init(|| install(service_name));
 }
 
-fn install(service_name: &str, console: bool) {
+fn install(service_name: &str) {
     let is_json = std::env::var("RUST_LOG_FORMAT").as_deref() == Ok("json");
     let log_file = std::env::var("RUST_LOG_FILE").ok();
 
@@ -91,10 +93,12 @@ fn install(service_name: &str, console: bool) {
         .build(&log_dir)
         .expect("cannot create rolling file appender");
 
-    // 控制台层 writer：`console=false` 时写 sink（丢弃），使层类型统一、避免
-    // 条件分支产生不同类型 subscriber。终端时带颜色。
+    // 控制台层 writer：运行时按 `CONSOLE_ENABLED` 开关决定写 stderr 还是丢弃。
+    // 层无条件安装（类型统一、避免条件分支），但 writer 是共享原子——首次安装
+    // 之后到达的 console 请求也能即时开启 stderr 输出，避免「先 file-only 后
+    // console 时控制台被静默禁用」。
     let stderr_writer = move || -> Box<dyn std::io::Write + Send + Sync> {
-        if console {
+        if CONSOLE_ENABLED.load(std::sync::atomic::Ordering::SeqCst) {
             Box::new(std::io::stderr())
         } else {
             Box::new(std::io::sink())

@@ -31,24 +31,24 @@ fn test_apply_toggle_row_cache_warn_flips() {
 
 #[test]
 fn test_apply_toggle_row_1m_context_handles_none_initial() {
-    // 默认 context_1m = false（unwrap_or(false) → false → toggle 为 true）
+    // 默认 profile.context_1m = None（回退顶层 legacy；均未设置 → 生效为 false → toggle 为 true）
     let mut cfg = PeriConfig::default();
     cfg.config.active_alias = "opus".into();
     let alias = cfg.config.active_alias.clone();
     assert_eq!(
-        cfg.config.profiles.get(&alias).map(|p| p.context_1m),
-        Some(false)
+        cfg.config.profiles.get(&alias).and_then(|p| p.context_1m),
+        None
     );
     let new = apply_toggle_row(&mut cfg, ROW_1M_CONTEXT);
     assert_eq!(new, Some(true));
     assert_eq!(
-        cfg.config.profiles.get(&alias).map(|p| p.context_1m),
+        cfg.config.profiles.get(&alias).and_then(|p| p.context_1m),
         Some(true)
     );
     let new = apply_toggle_row(&mut cfg, ROW_1M_CONTEXT);
     assert_eq!(new, Some(false));
     assert_eq!(
-        cfg.config.profiles.get(&alias).map(|p| p.context_1m),
+        cfg.config.profiles.get(&alias).and_then(|p| p.context_1m),
         Some(false)
     );
 }

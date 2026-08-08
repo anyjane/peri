@@ -23,6 +23,60 @@ fn test_context_warning_serde_roundtrip() {
     }
 }
 
+/// [serde 兼容] AiReasoning 缺省 message_id（旧格式记录）也能反序列化：
+/// `#[serde(default)]` 兜底为 nil UUID（稳定无值标记），而非反序列化失败。
+#[test]
+fn test_ai_reasoning_serde_default_message_id() {
+    let json = r#"{"type":"ai_reasoning","value":{"text":"think","source_agent_id":null}}"#;
+    let ev: ExecutorEvent = serde_json::from_str(json).expect("旧格式 AiReasoning 应可反序列化");
+    match ev {
+        ExecutorEvent::AiReasoning {
+            message_id,
+            text,
+            source_agent_id,
+        } => {
+            assert_eq!(text, "think");
+            assert_eq!(source_agent_id, None);
+            assert_eq!(
+                message_id.as_uuid(),
+                uuid::Uuid::nil(),
+                "缺省 id 应为稳定 nil"
+            );
+        }
+        other => panic!("wrong variant: {other:?}"),
+    }
+}
+
+/// [serde 兼容] 携带 message_id 的 AiReasoning 完整 round-trip 保 id。
+#[test]
+fn test_ai_reasoning_serde_roundtrip_preserves_message_id() {
+    let ev = ExecutorEvent::AiReasoning {
+        message_id: crate::messages::MessageId::new(),
+        text: "think".into(),
+        source_agent_id: Some("sub".into()),
+    };
+    let json = serde_json::to_string(&ev).unwrap();
+    let deserialized: ExecutorEvent = serde_json::from_str(&json).unwrap();
+    match (ev, deserialized) {
+        (
+            ExecutorEvent::AiReasoning {
+                message_id: expected,
+                ..
+            },
+            ExecutorEvent::AiReasoning {
+                message_id,
+                text,
+                source_agent_id,
+            },
+        ) => {
+            assert_eq!(message_id, expected);
+            assert_eq!(text, "think");
+            assert_eq!(source_agent_id.as_deref(), Some("sub"));
+        }
+        _ => panic!("wrong variant"),
+    }
+}
+
 #[test]
 fn test_llm_retrying_serde_roundtrip() {
     let ev = ExecutorEvent::LlmRetrying {

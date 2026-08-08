@@ -170,7 +170,7 @@ fn from_config_reads_active_profile() {
                     provider: "p1".into(),
                     effort: "max".into(),
                     max_tokens: 64000,
-                    context_1m: true,
+                    context_1m: Some(true),
                     ..Default::default()
                 },
                 ..Default::default()

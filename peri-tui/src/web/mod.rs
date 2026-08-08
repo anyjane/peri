@@ -176,12 +176,26 @@ impl AcpTransport for WsAcpTransport {
             self.router.cancel(id_num).await;
             return Err(e);
         }
-        tokio::time::timeout(std::time::Duration::from_secs(30), response_rx)
-            .await
-            .map_err(|_| {
-                AcpError::new(-32000, "ACP request timed out waiting for browser response")
-            })?
-            .map_err(|_| AcpError::new(-32000, "ACP connection closed before response"))?
+        let result = tokio::time::timeout(std::time::Duration::from_secs(30), response_rx).await;
+        // 超时/连接关闭路径同样 cancel pending 条目：否则 oneshot 一直留在
+        // router.pending 直到浏览器迟到响应或连接结束，长连接下单调增长（review）。
+        match result {
+            Ok(Ok(v)) => v, // 响应已到达（含错误应答），router 条目已被消费
+            Ok(Err(_)) => {
+                self.router.cancel(id_num).await;
+                Err(AcpError::new(
+                    -32000,
+                    "ACP connection closed before response",
+                ))
+            }
+            Err(_) => {
+                self.router.cancel(id_num).await;
+                Err(AcpError::new(
+                    -32000,
+                    "ACP request timed out waiting for browser response",
+                ))
+            }
+        }
     }
 
     async fn send_notification(
@@ -219,6 +233,10 @@ pub struct WebServerState {
     pub acp_config: Arc<tokio::sync::Mutex<Option<AcpServerConfig>>>,
     /// 当前活跃 ACP 连接的 server task 句柄：`?takeover=1` 连接 abort 它以踢出旧客户端。
     pub active_conn: Arc<tokio::sync::Mutex<Option<tokio::task::AbortHandle>>>,
+    /// 当前活跃连接的收尾取消开关（对应 `run_acp_server` 的 `cancel_on_close`）。
+    /// 新连接登记/接管时先把旧连接的开关置 false，阻止旧连接 teardown 的全局
+    /// 取消误杀新连接（重连/接管）刚启动的在途 prompt。
+    pub active_cancel: Arc<tokio::sync::Mutex<Option<Arc<std::sync::atomic::AtomicBool>>>>,
     /// 进程级会话注册表：跨连接存活（断线/重连/接管共享）。
     pub registry: SessionRegistry,
     /// WS keepalive ping 间隔（生产默认 `WS_PING_INTERVAL`；测试注入短间隔）。
@@ -228,6 +246,19 @@ pub struct WebServerState {
     /// 工作区切换代数：每次 workspace/open 切换 +1。
     /// 连接断开归还 config 时若代数已变 → 说明发生过切换 → 不归还（防 clobber）。
     pub workspace_gen: Arc<std::sync::atomic::AtomicU64>,
+}
+
+impl WebServerState {
+    /// 停用上一个活跃连接的收尾取消开关（本连接登记/接管时调用）。
+    /// 停用后旧连接 teardown 不再全局取消在途 prompt——新连接已（或即将）
+    /// 启动自己的 prompt，旧连接不得误杀（见 [`crate::acp_server::run_acp_server`]
+    /// 的 `cancel_on_close`）。旧连接的 prompt 由本连接（接管）或
+    /// workspace switcher 在登记前显式取消，不会成为孤儿。
+    async fn disarm_prev_connection(&self) {
+        if let Some(prev) = self.active_cancel.lock().await.take() {
+            prev.store(false, std::sync::atomic::Ordering::SeqCst);
+        }
+    }
 }
 
 /// Web 层工作区切换实现：校验 → 取消在途 → 重建 config → 写回槽位。
@@ -244,10 +275,7 @@ impl crate::acp_server::WorkspaceSwitch for WebWorkspaceSwitcher {
             .canonicalize()
             .map_err(|_| AcpError::new(-32602, format!("directory not found: {cwd}")))?;
         if !canonical.is_dir() {
-            return Err(AcpError::new(
-                -32602,
-                format!("not a directory: {cwd}"),
-            ));
+            return Err(AcpError::new(-32602, format!("not a directory: {cwd}")));
         }
         let canonical_str = canonical.to_string_lossy().to_string();
 
@@ -266,9 +294,25 @@ impl crate::acp_server::WorkspaceSwitch for WebWorkspaceSwitcher {
         }));
         new_config.active_cwd = canonical_str.clone();
 
-        // 5) 写回槽位；代数 +1 使旧连接断开时不再归还旧 config
+        // 5) 修剪共享 registry 中不属于新工作区的会话：切换后它们的
+        // state.cwd / 持久化 thread_store 都指向旧目录——保留会成为"新 config 下
+        // 不可见但可被 session/prompt 复用的孤儿"（prompt 会用旧 cwd 在错误目录
+        // 执行，review A6）。切换语义 = 废弃旧工作区会话（前端已清空 currentId）。
+        {
+            let mut sessions = self.state.registry.sessions.lock().await;
+            let before = sessions.len();
+            sessions.retain(|_, s| s.cwd == canonical_str);
+            let dropped = before - sessions.len();
+            if dropped > 0 {
+                tracing::info!(dropped, "workspace/open: pruned stale-cwd sessions");
+            }
+        }
+
+        // 6) 写回槽位；代数 +1 使旧连接断开时不再归还旧 config
         *self.state.acp_config.lock().await = Some(new_config);
-        self.state.workspace_gen.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        self.state
+            .workspace_gen
+            .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
 
         Ok(serde_json::json!({ "ok": true, "cwd": canonical_str, "reconnect": true }))
     }
@@ -277,10 +321,17 @@ impl crate::acp_server::WorkspaceSwitch for WebWorkspaceSwitcher {
 /// GET / —— 嵌入的 SPA 入口（Phase 1 骨架，全量前端后续步骤落地）。
 async fn index() -> impl IntoResponse {
     (
-        [(
-            header::CONTENT_TYPE,
-            HeaderValue::from_static("text/html; charset=utf-8"),
-        )],
+        [
+            (
+                header::CONTENT_TYPE,
+                HeaderValue::from_static("text/html; charset=utf-8"),
+            ),
+            // 阻止浏览器按内容嗅探（review C8：此前仅设 Content-Type）
+            (
+                header::X_CONTENT_TYPE_OPTIONS,
+                HeaderValue::from_static("nosniff"),
+            ),
+        ],
         include_str!("../../web-static/index.html"),
     )
 }
@@ -299,8 +350,10 @@ async fn handle_ws_acp(
     ws.on_upgrade(move |socket| run_acp_ws(socket, state, takeover))
 }
 
-async fn run_acp_ws(socket: WebSocket, state: WebServerState, takeover: bool) {
-    let gen_at_connect = state.workspace_gen.load(std::sync::atomic::Ordering::SeqCst);
+async fn run_acp_ws(mut socket: WebSocket, state: WebServerState, takeover: bool) {
+    let gen_at_connect = state
+        .workspace_gen
+        .load(std::sync::atomic::Ordering::SeqCst);
     // 注意：不能把 `state.acp_config.lock().await.take()` 直接作为 match 待决项——
     // 其临时 MutexGuard 会存活到整个 match 表达式结束，导致 takeover 分支的
     // 轮询循环死锁（重入同一把锁）。先绑定到局部变量，guard 在 let 语句结束即释放。
@@ -308,9 +361,11 @@ async fn run_acp_ws(socket: WebSocket, state: WebServerState, takeover: bool) {
     let config = match slot {
         Some(config) => config,
         None if takeover => {
-            // 强制接管。先协作式取消在途 prompt：任务收尾后释放 transport Arc →
-            // 旧 socket 关闭 → 旧 server 的 recv() 返回 None → 自然退出（保留写回），
-            // 而非硬杀丢收尾。abort 仅作宽限超时后的兜底。
+            // 强制接管。先停用旧连接的收尾取消（防其 teardown 双取消/误杀本连接
+            // 之后启动的 prompt），再显式取消其旧 prompt：任务收尾后释放 transport
+            // Arc → 旧 socket 关闭 → 旧 server 的 recv() 返回 None → 自然退出（保留
+            // 写回），而非硬杀丢收尾。abort 仅作宽限超时后的兜底。
+            state.disarm_prev_connection().await;
             tracing::info!("ACP WebSocket takeover requested: cancelling in-flight prompts");
             let inflight = state.registry.cancel_all_inflight().await;
             tracing::info!(count = inflight, "takeover: cancelled in-flight prompts");
@@ -326,6 +381,11 @@ async fn run_acp_ws(socket: WebSocket, state: WebServerState, takeover: bool) {
                 } else {
                     TAKEOVER_GRACE
                 };
+            // 配置槽位等待的兜底 deadline：并发接管竞争时槽位可能被别的接管连接
+            // 消费且迟迟不归还（归还发生在旧连接断开时），若无此 deadline 败者会
+            // 无限轮询空转（见 review A5）。超时即发 busy 通知并放弃接管。
+            let config_deadline =
+                std::time::Instant::now() + TAKEOVER_GRACE + std::time::Duration::from_secs(5);
             loop {
                 {
                     let mut guard = state.active_conn.lock().await;
@@ -343,6 +403,15 @@ async fn run_acp_ws(socket: WebSocket, state: WebServerState, takeover: bool) {
                 }
                 if let Some(config) = state.acp_config.lock().await.take() {
                     break config;
+                }
+                if std::time::Instant::now() > config_deadline {
+                    tracing::warn!("takeover: config slot not returned within deadline; giving up");
+                    let frame = serde_json::json!({
+                        "method": "session/busy",
+                        "params": { "message": "接管竞争超时，请重试" }
+                    });
+                    let _ = socket.send(WsMessage::Text(frame.to_string())).await;
+                    return;
                 }
                 tokio::time::sleep(std::time::Duration::from_millis(20)).await;
             }
@@ -363,11 +432,19 @@ async fn run_acp_ws(socket: WebSocket, state: WebServerState, takeover: bool) {
 
     tracing::info!("ACP WebSocket connection established");
     let transport = WsAcpTransport::new(socket, state.ws_ping_interval);
-    let task = tokio::spawn(
-        run_acp_server(Arc::new(transport), config.clone(), state.registry.clone()),
-    );
+    let cancel_on_close = Arc::new(std::sync::atomic::AtomicBool::new(true));
+    // 登记本连接前先停用旧连接（若有）的收尾取消：旧连接 teardown 若再全局
+    // cancel_all_inflight，会误杀本连接（重连/接管）刚启动的在途 prompt。
+    state.disarm_prev_connection().await;
+    let task = tokio::spawn(run_acp_server(
+        Arc::new(transport),
+        config.clone(),
+        state.registry.clone(),
+        cancel_on_close.clone(),
+    ));
     let task_id = task.id();
     *state.active_conn.lock().await = Some(task.abort_handle());
+    *state.active_cancel.lock().await = Some(cancel_on_close);
     // 等待连接关闭或被 takeover abort（aborted 时 task.await 返回 Err，仍走下方 cleanup）
     let _ = task.await;
     tracing::info!("ACP WebSocket connection closed");
@@ -399,11 +476,19 @@ async fn run_acp_ws(socket: WebSocket, state: WebServerState, takeover: bool) {
 /// 复用 stdio 初始化装配 [`AcpServerConfig`]，失败即快速退出（无 provider 时
 /// 与 `peri acp` 行为一致）。
 pub async fn run_web_server(cwd: String, host: String, port: u16) -> anyhow::Result<()> {
+    // canonicalize 启动 cwd：workspace/list_dirs.current / workspace/open 返回
+    // canonical 路径，前端按精确字符串过滤——symlink cwd（macOS /Users 等）下
+    // 未规范化会导致「启动时创建的会话」在列表里消失（review C3）。
+    let cwd = std::fs::canonicalize(&cwd)
+        .unwrap_or_else(|_| std::path::PathBuf::from(&cwd))
+        .to_string_lossy()
+        .into_owned();
     let mut acp_config = crate::acp_stdio::build_web_acp_config(cwd.clone()).await?;
 
     let state = WebServerState {
         acp_config: Arc::new(tokio::sync::Mutex::new(None)),
         active_conn: Arc::new(tokio::sync::Mutex::new(None)),
+        active_cancel: Arc::new(tokio::sync::Mutex::new(None)),
         registry: SessionRegistry::default(),
         ws_ping_interval: WS_PING_INTERVAL,
         pty: peri_web_pty::session_state::SessionState::new(Some(cwd.clone()), None),
@@ -435,8 +520,16 @@ pub async fn run_web_server(cwd: String, host: String, port: u16) -> anyhow::Res
     let url = format!("http://localhost:{actual_port}");
     tracing::info!("Web client server: {url}");
     println!("Peri Web client listening: {url}");
+    // `peri web --client`：自动打开系统默认浏览器（与纯 PTY 模式的 open_browser 一致）。
+    peri_web_pty::open_browser(&url);
 
-    axum::serve(listener, app).await?;
+    // 优雅关闭：Ctrl-C 时先停止接受连接，让已建立的 WS 连接走 run_acp_server 收尾
+    // （取消在途 prompt），而非硬杀丢清理。
+    axum::serve(listener, app)
+        .with_graceful_shutdown(async {
+            let _ = tokio::signal::ctrl_c().await;
+        })
+        .await?;
     Ok(())
 }
 
@@ -628,6 +721,7 @@ mod tests {
         let state = WebServerState {
             acp_config: Arc::new(tokio::sync::Mutex::new(Some(acp_config))),
             active_conn: Arc::new(tokio::sync::Mutex::new(None)),
+            active_cancel: Arc::new(tokio::sync::Mutex::new(None)),
             registry: SessionRegistry::default(),
             ws_ping_interval: WS_PING_INTERVAL,
             pty: peri_web_pty::session_state::SessionState::new(None, None),
@@ -693,6 +787,7 @@ mod tests {
         let state = WebServerState {
             acp_config: Arc::new(tokio::sync::Mutex::new(Some(acp_config))),
             active_conn: Arc::new(tokio::sync::Mutex::new(None)),
+            active_cancel: Arc::new(tokio::sync::Mutex::new(None)),
             registry,
             ws_ping_interval: ping_interval,
             pty: peri_web_pty::session_state::SessionState::new(None, None),
@@ -773,12 +868,8 @@ mod tests {
         let sub = tmp.path().join("switched");
         std::fs::create_dir_all(&sub).unwrap();
 
-        let (base, state) = spawn_test_server(
-            &tmp,
-            WS_PING_INTERVAL,
-            SessionRegistry::default(),
-        )
-        .await;
+        let (base, state) =
+            spawn_test_server(&tmp, WS_PING_INTERVAL, SessionRegistry::default()).await;
 
         // 1) 客户端 A 连接
         let (mut ws_a, _) = tokio_tungstenite::connect_async(&base).await.unwrap();
@@ -845,7 +936,11 @@ mod tests {
         let (mut ws_b, _) = tokio_tungstenite::connect_async(&base).await.unwrap();
         let list = tokio::time::timeout(
             std::time::Duration::from_secs(10),
-            ws_send_rpc(&mut ws_b, "session/list", serde_json::json!({ "includeHidden": true })),
+            ws_send_rpc(
+                &mut ws_b,
+                "session/list",
+                serde_json::json!({ "includeHidden": true }),
+            ),
         )
         .await
         .expect("重连后 session/list 应得到响应");
@@ -856,12 +951,8 @@ mod tests {
     #[tokio::test]
     async fn test_workspace_open_目录不存在报错() {
         let tmp = tempfile::TempDir::new().unwrap();
-        let (base, state) = spawn_test_server(
-            &tmp,
-            WS_PING_INTERVAL,
-            SessionRegistry::default(),
-        )
-        .await;
+        let (base, state) =
+            spawn_test_server(&tmp, WS_PING_INTERVAL, SessionRegistry::default()).await;
 
         let (mut ws, _) = tokio_tungstenite::connect_async(&base).await.unwrap();
         let resp = tokio::time::timeout(
@@ -887,7 +978,11 @@ mod tests {
         // 连接未关闭：仍可在同一连接上继续 session/list（失败不得断开/重连）
         let list = tokio::time::timeout(
             std::time::Duration::from_secs(10),
-            ws_send_rpc(&mut ws, "session/list", serde_json::json!({ "includeHidden": true })),
+            ws_send_rpc(
+                &mut ws,
+                "session/list",
+                serde_json::json!({ "includeHidden": true }),
+            ),
         )
         .await
         .expect("失败后连接应仍可用（session/list 应得到响应）");
@@ -895,7 +990,9 @@ mod tests {
 
         // workspace_gen 代数未变（未发生切换）
         assert_eq!(
-            state.workspace_gen.load(std::sync::atomic::Ordering::SeqCst),
+            state
+                .workspace_gen
+                .load(std::sync::atomic::Ordering::SeqCst),
             0,
             "切换失败后代数应为 0"
         );
@@ -1037,7 +1134,10 @@ mod tests {
         assert_eq!(ws_sessions_count(&list_t), 1, "接管后应看到预置会话");
 
         // 断言：在途 prompt 被协作式取消，而非孤儿化
-        assert!(token.is_cancelled(), "takeover 应取消在途 prompt 而非孤儿化");
+        assert!(
+            token.is_cancelled(),
+            "takeover 应取消在途 prompt 而非孤儿化"
+        );
     }
 
     /// 最小传输 stub：`recv()` 立即返回 None（模拟已断开的连接）。
@@ -1084,10 +1184,54 @@ mod tests {
             make_session_state_with_cancel("seed-sid", token.clone()),
         );
 
-        // 直接驱动 run_acp_server（不经 HTTP）：连接即刻断开 → 循环退出 → 清理
-        run_acp_server(Arc::new(ClosedTransport), acp_config, registry.clone()).await;
+        // 直接驱动 run_acp_server（不经 HTTP）：连接即刻断开 → 循环退出 → 清理。
+        // 单连接测试：cancel_on_close 恒为 true，断线即取消（语义与修复前一致）。
+        run_acp_server(
+            Arc::new(ClosedTransport),
+            acp_config,
+            registry.clone(),
+            Arc::new(std::sync::atomic::AtomicBool::new(true)),
+        )
+        .await;
 
-        assert!(token.is_cancelled(), "断线清理应取消在途 prompt（防孤儿化）");
+        assert!(
+            token.is_cancelled(),
+            "断线清理应取消在途 prompt（防孤儿化）"
+        );
+        assert!(
+            registry.sessions.lock().await.contains_key("seed-sid"),
+            "会话状态应保留供重连复用"
+        );
+    }
+
+    #[tokio::test]
+    async fn test_disarm_prev_connection_skips_global_cancel() {
+        use crate::acp_server::make_session_state_with_cancel;
+
+        let tmp = tempfile::TempDir::new().unwrap();
+        let acp_config = build_test_acp_config(&tmp).await;
+        let token = AgentCancellationToken::new();
+        let registry = SessionRegistry::default();
+        registry.sessions.lock().await.insert(
+            "seed-sid".to_string(),
+            make_session_state_with_cancel("seed-sid", token.clone()),
+        );
+
+        // 模拟"已被新连接接管/替换"：新连接登记时把旧连接的 cancel_on_close
+        // 置 false。旧连接断开收尾不得再全局取消——registry 里共享的在途
+        // prompt 可能属于新连接（回归：旧连接 teardown 误杀新连接 prompt）。
+        run_acp_server(
+            Arc::new(ClosedTransport),
+            acp_config,
+            registry.clone(),
+            Arc::new(std::sync::atomic::AtomicBool::new(false)),
+        )
+        .await;
+
+        assert!(
+            !token.is_cancelled(),
+            "被接管后旧连接收尾不得全局取消在途 prompt"
+        );
         assert!(
             registry.sessions.lock().await.contains_key("seed-sid"),
             "会话状态应保留供重连复用"
@@ -1097,12 +1241,8 @@ mod tests {
     #[tokio::test]
     async fn test_reconnect_reuses_session_state() {
         let tmp = tempfile::TempDir::new().unwrap();
-        let (base, state) = spawn_test_server(
-            &tmp,
-            WS_PING_INTERVAL,
-            SessionRegistry::default(),
-        )
-        .await;
+        let (base, state) =
+            spawn_test_server(&tmp, WS_PING_INTERVAL, SessionRegistry::default()).await;
 
         // 1) 客户端 A：session/new → sid
         let (mut ws_a, _) = tokio_tungstenite::connect_async(&base).await.unwrap();

@@ -168,7 +168,7 @@ fn profile_config_defaults() {
     assert_eq!(p.model, None);
     assert_eq!(p.effort, "xhigh");
     assert_eq!(p.max_tokens, 32000);
-    assert!(!p.context_1m);
+    assert_eq!(p.context_1m, None);
 }
 
 #[test]
@@ -182,7 +182,8 @@ fn profiles_serde_roundtrip_four_tiers() {
     let profiles: Profiles = serde_json::from_str(json).unwrap();
     assert_eq!(profiles.fable.provider, "a");
     assert_eq!(profiles.fable.effort, "max");
-    assert!(profiles.fable.context_1m);
+    assert_eq!(profiles.fable.context_1m, Some(true));
+    assert_eq!(profiles.haiku.context_1m, Some(false));
     assert_eq!(profiles.opus.effort, "xhigh"); // 缺省字段用默认
     assert_eq!(profiles.opus.max_tokens, 32000);
     assert_eq!(profiles.haiku.model.as_deref(), Some("gpt-5.6-luna"));

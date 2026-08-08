@@ -941,15 +941,17 @@ where
         SubmitRequest::ShellCommand(ref cmd) => {
             // `!cmd` 本地 shell 命令：与普通文本一样展示用户气泡并进入历史，
             // 但执行与结果显示完全本地，不经过 ACP/LLM（见 submit_consumer）。
+            if is_loading {
+                // 拦截时不发用户气泡：命令不会执行，气泡却永久显示（ghost bubble）。
+                // 与 AgentText 的"缓冲待重发"不同——shell 命令不应在 turn 结束后重放。
+                show_submit_blocked_notification(&request);
+                return;
+            }
             let full = format!("!{cmd}");
             push_history(&full);
             reset_history_cursor();
             send_local_user_bubble(&full);
-            if is_loading {
-                show_submit_blocked_notification(&request);
-            } else {
-                send_request(request);
-            }
+            send_request(request);
         }
         request @ (SubmitRequest::SessionControl(_)
         | SubmitRequest::ViewAction(_)
@@ -965,9 +967,12 @@ where
 
 fn show_submit_blocked_notification(request: &SubmitRequest) {
     let message = match request {
-        SubmitRequest::SessionControl(_) => i18n::tr("submit-blocked"),
-        SubmitRequest::ViewAction(_) => i18n::tr("submit-blocked"),
-        SubmitRequest::ShellCommand(_) => i18n::tr("submit-blocked"),
+        SubmitRequest::SessionControl(_) | SubmitRequest::ViewAction(_) => {
+            i18n::tr("submit-blocked")
+        }
+        // shell 命令被 loading 拦截时给出专门提示（"submit-blocked" 语义是
+        // "当前请求进行中"），避免用户以为命令已执行。
+        SubmitRequest::ShellCommand(_) => i18n::tr("shell-blocked"),
         _ => return,
     };
     *crate::kit::atoms::NOTIFICATION.state().write() = Some(crate::kit::atoms::Notification {
@@ -1163,6 +1168,15 @@ fn detect_slash_token(text: &str, cursor_byte: usize) -> Option<(String, usize)>
     }
     let before_cursor = &text[..cursor_byte];
     let slash_pos = before_cursor.rfind('/')?;
+    // 行首 `!` 开头的本地 shell 命令：`/` 是路径参数而非斜杠命令
+    // （否则 `!ls /tmp` 会误触发 slash 补全弹窗，导致 Enter 无法提交）。
+    let line_start = before_cursor[..slash_pos]
+        .rfind('\n')
+        .map(|p| p + 1)
+        .unwrap_or(0);
+    if before_cursor[line_start..].starts_with('!') {
+        return None;
+    }
     let after_slash = &before_cursor[slash_pos + '/'.len_utf8()..];
 
     if slash_pos > 0 {

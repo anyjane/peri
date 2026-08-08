@@ -15,6 +15,18 @@ pub enum RequestId {
     Number(i64),
 }
 
+impl RequestId {
+    /// 宽松 id 解码：字符串/数字原样保留，其余（null/布尔等）统一归为 `Number(0)`。
+    /// 与 stdio 解码口径一致（曾出现 WS 解码拒绝 stdio 接受的帧的接线分歧）。
+    pub fn from_value(v: &Value) -> RequestId {
+        match v {
+            Value::String(s) => RequestId::String(s.clone()),
+            Value::Number(n) => RequestId::Number(n.as_i64().unwrap_or(0)),
+            _ => RequestId::Number(0),
+        }
+    }
+}
+
 impl fmt::Display for RequestId {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
@@ -94,12 +106,7 @@ impl<'de> Deserialize<'de> for IncomingMessage {
             .as_object()
             .ok_or_else(|| D::Error::custom("ACP message must be a JSON object"))?;
 
-        let id = obj
-            .get("id")
-            .cloned()
-            .map(serde_json::from_value::<RequestId>)
-            .transpose()
-            .map_err(D::Error::custom)?;
+        let id = obj.get("id").cloned().map(|v| RequestId::from_value(&v));
 
         // 有 method → Request / Notification（params 缺省为 null，与 stdio 解码一致）
         if let Some(method) = obj.get("method").and_then(|m| m.as_str()) {
@@ -180,7 +187,10 @@ mod tests {
             result: Ok(serde_json::json!({ "deleted": true })),
         };
         let json = serde_json::to_string(&msg).unwrap();
-        assert!(!json.contains("Ok"), "不得序列化为 serde Result 表示: {json}");
+        assert!(
+            !json.contains("Ok"),
+            "不得序列化为 serde Result 表示: {json}"
+        );
         assert_eq!(json, r#"{"id":7,"result":{"deleted":true}}"#);
 
         let parsed: IncomingMessage = serde_json::from_str(&json).unwrap();
@@ -201,8 +211,14 @@ mod tests {
             result: Err(AcpError::new(-32603, "boom")),
         };
         let json = serde_json::to_string(&msg).unwrap();
-        assert!(!json.contains("Err"), "不得序列化为 serde Result 表示: {json}");
-        assert_eq!(json, r#"{"id":"abc","error":{"code":-32603,"message":"boom"}}"#);
+        assert!(
+            !json.contains("Err"),
+            "不得序列化为 serde Result 表示: {json}"
+        );
+        assert_eq!(
+            json,
+            r#"{"id":"abc","error":{"code":-32603,"message":"boom"}}"#
+        );
 
         let parsed: IncomingMessage = serde_json::from_str(&json).unwrap();
         match parsed {

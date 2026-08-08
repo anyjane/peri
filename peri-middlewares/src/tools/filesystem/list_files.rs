@@ -8,8 +8,6 @@
 use std::path::Path;
 use std::time::SystemTime;
 
-use super::should_skip_dir;
-
 /// 单次列举的最大条目数（对齐 Glob 的 1000 上限）。
 pub const MAX_LIST_FILES: usize = 1000;
 
@@ -27,17 +25,28 @@ pub struct FileEntry {
     pub modified: Option<u64>,
 }
 
+/// 结构化列举结果。
+#[derive(Debug, Clone, serde::Serialize)]
+pub struct ListFilesOutput {
+    /// 按路径排序的条目。条目数超过上限时保留排序后前 `MAX_LIST_FILES` 条
+    /// （先排序后截断 → 保留集合确定，不再依赖 readdir 顺序）。
+    pub entries: Vec<FileEntry>,
+    /// 是否因条目数超过 `MAX_LIST_FILES` 而截断，供调用方提示"结果不完整"。
+    pub truncated: bool,
+}
+
 /// 递归列举 `base` 下的文件与目录，返回结构化条目。
 ///
 /// - `max_depth`：1 = 仅 base 直接子项；None = 不限深度
 /// - `name_filter`：大小写不敏感子串过滤；None = 不过滤
-/// - 跳过 `should_skip_dir` 命中的目录；不跟随 symlink（防循环）
-/// - 结果按路径排序，条目数上限 `MAX_LIST_FILES`
+/// - 跳过 `should_skip_dir` 命中的目录（depth-0 根目录不参与过滤）；
+///   不跟随 symlink（防循环）
+/// - 结果按路径排序，条目数上限 `MAX_LIST_FILES`（超限时通过 `truncated` 上报）
 pub fn list_files_structured(
     base: &Path,
     max_depth: Option<usize>,
     name_filter: Option<&str>,
-) -> Vec<FileEntry> {
+) -> ListFilesOutput {
     let filter = name_filter.map(|s| s.to_lowercase());
     let mut results: Vec<FileEntry> = Vec::new();
 
@@ -46,21 +55,16 @@ pub fn list_files_structured(
         .min_depth(1)
         .max_depth(max_depth.unwrap_or(usize::MAX))
         .into_iter()
-        .filter_entry(|e| {
-            if e.file_type().is_dir() {
-                let name = e.file_name().to_string_lossy();
-                !should_skip_dir(&name)
-            } else {
-                true
-            }
-        });
+        .filter_entry(super::walk_filter_entry);
 
     for entry in walker {
-        if results.len() >= MAX_LIST_FILES {
-            break;
-        }
-        let Ok(e) = entry else {
-            continue;
+        let e = match entry {
+            Ok(e) => e,
+            Err(err) => {
+                // 权限不足/损坏的子树：跳过（与 glob/folder 一致，不静默吞错）
+                tracing::debug!(error = %err, "list_files walk error (skipped)");
+                continue;
+            }
         };
         let rel = e.path().strip_prefix(base).unwrap_or(e.path());
         let rel_str = rel.to_string_lossy().replace('\\', "/");
@@ -99,8 +103,17 @@ pub fn list_files_structured(
         });
     }
 
+    // 先排序后截断：截断保留集合是路径序前 MAX_LIST_FILES 条（确定性），
+    // 并显式上报 truncated（此前在遍历中 break 导致静默丢失 + 集合随文件系统序变化）。
     results.sort_by(|a, b| a.path.cmp(&b.path));
-    results
+    let truncated = results.len() > MAX_LIST_FILES;
+    if truncated {
+        results.truncate(MAX_LIST_FILES);
+    }
+    ListFilesOutput {
+        entries: results,
+        truncated,
+    }
 }
 
 #[cfg(test)]
@@ -126,7 +139,9 @@ mod tests {
         let dir = tempfile::TempDir::new().unwrap();
         make_tree(dir.path());
 
-        let entries = list_files_structured(dir.path(), None, None);
+        let out = list_files_structured(dir.path(), None, None);
+        assert!(!out.truncated, "小目录不应截断");
+        let entries = out.entries;
         let paths: Vec<&str> = entries.iter().map(|e| e.path.as_str()).collect();
 
         assert!(paths.contains(&"Cargo.toml"));
@@ -152,7 +167,7 @@ mod tests {
         let dir = tempfile::TempDir::new().unwrap();
         make_tree(dir.path());
 
-        let shallow = list_files_structured(dir.path(), Some(1), None);
+        let shallow = list_files_structured(dir.path(), Some(1), None).entries;
         assert!(
             !shallow.iter().any(|e| e.path.starts_with("src/")),
             "max_depth=1 不应包含 src 子目录内容"
@@ -166,8 +181,50 @@ mod tests {
         let dir = tempfile::TempDir::new().unwrap();
         make_tree(dir.path());
 
-        let entries = list_files_structured(dir.path(), None, Some("CARGO"));
+        let entries = list_files_structured(dir.path(), None, Some("CARGO")).entries;
         assert_eq!(entries.len(), 1);
         assert_eq!(entries[0].path, "Cargo.toml");
+    }
+
+    #[test]
+    fn test_list_files_根目录名在忽略名单时不返回空树() {
+        // 回归：depth-0 根目录不参与 should_skip_dir 过滤。
+        // 此前 base 名恰为 target/.cache 等时整棵遍历被过滤成空树。
+        let dir = tempfile::TempDir::new().unwrap();
+        let base = dir.path().join("target");
+        fs::create_dir_all(base.join("src")).unwrap();
+        fs::write(base.join("src/main.rs"), "fn main() {}\n").unwrap();
+
+        let out = list_files_structured(&base, None, None);
+        assert!(
+            out.entries.iter().any(|e| e.path == "src"),
+            "根目录名为 target 时仍应返回子项（实际: {:?}）",
+            out.entries
+                .iter()
+                .map(|e| e.path.as_str())
+                .collect::<Vec<_>>()
+        );
+    }
+
+    #[test]
+    fn test_list_files_超限时truncated且保留集合确定性() {
+        let dir = tempfile::TempDir::new().unwrap();
+        // 生成 MAX_LIST_FILES + 50 个文件，保证超限
+        for i in 0..(MAX_LIST_FILES + 50) {
+            fs::write(dir.path().join(format!("file_{i:04}.txt")), "x").unwrap();
+        }
+        // 再加一个目录，使其在排序中位于文件之后（目录路径序）
+        fs::create_dir_all(dir.path().join("zdir")).unwrap();
+
+        let out = list_files_structured(dir.path(), None, None);
+        assert!(out.truncated, "超过 MAX_LIST_FILES 应上报 truncated");
+        assert_eq!(out.entries.len(), MAX_LIST_FILES);
+        // 截断集合为路径序前 MAX_LIST_FILES 条：file_0000..file_0999，不含 file_1000+ 与 zdir
+        assert_eq!(out.entries[0].path, "file_0000.txt");
+        assert_eq!(
+            out.entries.last().unwrap().path,
+            "file_0999.txt",
+            "截断集合应按路径排序确定（不依赖 readdir 顺序）"
+        );
     }
 }

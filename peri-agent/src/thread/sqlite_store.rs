@@ -27,6 +27,24 @@ const THREAD_META_COLUMNS: &str = "t.id, t.title, t.cwd, t.created_at, t.updated
     (SELECT COALESCE(SUM(LENGTH(m.content)), 0) FROM messages m WHERE m.thread_id = t.id) as content_size,
     t.parent_thread_id, t.snapshot_at_message_id, t.hidden, t.cancel_policy, t.config, NULL as cached_context, t.agent_status";
 
+/// `list_threads` 查询的 sqlx 行类型（14 个字段，与 THREAD_META_COLUMNS 列一一对应）。
+type ThreadMetaRow = (
+    String,
+    Option<String>,
+    String,
+    String,
+    String,
+    i64,
+    i64,
+    Option<String>,
+    Option<String>,
+    bool,
+    String,
+    Option<String>,
+    Option<String>,
+    String,
+);
+
 /// 基于 SQLite 的 ThreadStore 实现
 ///
 /// 使用 WAL 模式提升并发读性能，sqlx SqlitePool 连接池管理并发。
@@ -285,6 +303,26 @@ fn extract_title(msgs: &[BaseMessage]) -> Option<String> {
     None
 }
 
+impl SqliteThreadStore {
+    /// `list_threads*` 唯一实现：按 `where_clause` 区分是否排除 hidden 会话
+    /// （此前两个方法仅差一个 WHERE 子句的复制粘贴）。
+    async fn list_threads_filtered(&self, where_clause: &str) -> Result<Vec<ThreadMeta>> {
+        let sql = format!(
+            "SELECT {THREAD_META_COLUMNS} FROM threads t {where_clause} ORDER BY t.updated_at DESC"
+        );
+        let rows: Vec<ThreadMetaRow> = sqlx::query_as(&sql).fetch_all(&self.pool).await?;
+
+        rows.into_iter()
+            .map(|row| {
+                meta_from_row(
+                    row.0, row.1, row.2, row.3, row.4, row.5, row.6, row.7, row.8, row.9, row.10,
+                    row.11, row.12, row.13,
+                )
+            })
+            .collect()
+    }
+}
+
 // ── ThreadStore impl ───────────────────────────────────────────────────────────
 
 #[async_trait]
@@ -422,67 +460,11 @@ impl ThreadStore for SqliteThreadStore {
     }
 
     async fn list_threads(&self) -> Result<Vec<ThreadMeta>> {
-        let rows: Vec<(
-            String,
-            Option<String>,
-            String,
-            String,
-            String,
-            i64,
-            i64,
-            Option<String>,
-            Option<String>,
-            bool,
-            String,
-            Option<String>,
-            Option<String>,
-            String,
-        )> = sqlx::query_as(&format!(
-            "SELECT {THREAD_META_COLUMNS} FROM threads t WHERE t.hidden = 0 ORDER BY t.updated_at DESC"
-        ))
-        .fetch_all(&self.pool)
-        .await?;
-
-        rows.into_iter()
-            .map(|row| {
-                meta_from_row(
-                    row.0, row.1, row.2, row.3, row.4, row.5, row.6, row.7, row.8, row.9, row.10,
-                    row.11, row.12, row.13,
-                )
-            })
-            .collect()
+        self.list_threads_filtered("WHERE t.hidden = 0").await
     }
 
     async fn list_threads_including_hidden(&self) -> Result<Vec<ThreadMeta>> {
-        let rows: Vec<(
-            String,
-            Option<String>,
-            String,
-            String,
-            String,
-            i64,
-            i64,
-            Option<String>,
-            Option<String>,
-            bool,
-            String,
-            Option<String>,
-            Option<String>,
-            String,
-        )> = sqlx::query_as(&format!(
-            "SELECT {THREAD_META_COLUMNS} FROM threads t ORDER BY t.updated_at DESC"
-        ))
-        .fetch_all(&self.pool)
-        .await?;
-
-        rows.into_iter()
-            .map(|row| {
-                meta_from_row(
-                    row.0, row.1, row.2, row.3, row.4, row.5, row.6, row.7, row.8, row.9, row.10,
-                    row.11, row.12, row.13,
-                )
-            })
-            .collect()
+        self.list_threads_filtered("").await
     }
 
     async fn delete_thread(&self, id: &ThreadId) -> Result<()> {

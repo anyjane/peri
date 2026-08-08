@@ -9,7 +9,7 @@ fn test_profile_config_defaults() {
     assert!(p.model.is_none());
     assert_eq!(p.effort, "xhigh");
     assert_eq!(p.max_tokens, 32000);
-    assert!(!p.context_1m);
+    assert_eq!(p.context_1m, None);
 }
 
 // ── Profiles 固定四档 ──────────────────────────────────────────────────────
@@ -31,13 +31,13 @@ fn test_profiles_serde_roundtrip_four_tiers() {
     if let Some(p) = profiles.get_mut("opus") {
         p.effort = "max".to_string();
         p.max_tokens = 64000;
-        p.context_1m = true;
+        p.context_1m = Some(true);
     }
     let json = serde_json::to_string(&profiles).unwrap();
     let back: Profiles = serde_json::from_str(&json).unwrap();
     assert_eq!(back.opus.effort, "max");
     assert_eq!(back.opus.max_tokens, 64000);
-    assert!(back.opus.context_1m);
+    assert_eq!(back.opus.context_1m, Some(true));
     // 未序列化的档位字段保留默认（serde default）
     assert_eq!(back.sonnet.effort, "xhigh");
 }
@@ -78,10 +78,10 @@ fn test_app_config_effective_context_1m_legacy_fallback() {
     assert!(cfg.effective_context_1m("sonnet"));
     // profile 显式开启 → true
     cfg.context_1m = None;
-    cfg.profiles.sonnet.context_1m = true;
+    cfg.profiles.sonnet.context_1m = Some(true);
     assert!(cfg.effective_context_1m("sonnet"));
     // 均未设置 → false
-    cfg.profiles.sonnet.context_1m = false;
+    cfg.profiles.sonnet.context_1m = Some(false);
     assert!(!cfg.effective_context_1m("sonnet"));
 }
 

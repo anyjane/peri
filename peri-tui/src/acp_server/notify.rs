@@ -211,4 +211,35 @@ pub(crate) async fn send_session_info_update_with_title(
     });
     let _ = transport.send_notification("session/update", payload).await;
 }
+
+/// Push a `SessionInfoUpdate` notification reflecting a `hidden` flag change。
+/// 与 `list_sessions_as_info` 的 `_meta.peri.hidden` 口径一致，其他在线客户端
+/// 可即时感知（review C4：此前 set_hidden 只写持久化，不发通知）。
+pub(crate) async fn send_session_info_update_with_hidden(
+    transport: &dyn peri_acp::transport::AcpTransport,
+    session_id: &str,
+    hidden: bool,
+) {
+    use agent_client_protocol::schema::v1::SessionInfoUpdate;
+    let mut peri_meta = serde_json::Map::new();
+    peri_meta.insert("hidden".to_string(), serde_json::Value::Bool(hidden));
+    let mut meta = serde_json::Map::new();
+    meta.insert("peri".to_string(), serde_json::Value::Object(peri_meta));
+    let info = SessionInfoUpdate::new()
+        .updated_at(chrono::Utc::now().to_rfc3339())
+        .meta(meta);
+    let update = SessionUpdate::SessionInfoUpdate(info);
+    let update_value = match serde_json::to_value(&update) {
+        Ok(p) => p,
+        Err(e) => {
+            tracing::error!(error = %e, "Failed to serialize SessionInfoUpdate");
+            return;
+        }
+    };
+    let payload = serde_json::json!({
+        "sessionId": session_id,
+        "update": update_value,
+    });
+    let _ = transport.send_notification("session/update", payload).await;
+}
 // test

@@ -222,11 +222,7 @@ async fn write_envelope(
 }
 
 fn value_to_request_id(v: &Value) -> RequestId {
-    match v {
-        Value::String(s) => RequestId::String(s.clone()),
-        Value::Number(n) => RequestId::Number(n.as_i64().unwrap_or(0)),
-        _ => RequestId::Number(0),
-    }
+    RequestId::from_value(v)
 }
 
 fn request_id_to_value(id: &RequestId) -> Value {

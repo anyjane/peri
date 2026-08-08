@@ -4,7 +4,6 @@ use peri_agent::tools::BaseTool;
 use serde_json::Value;
 
 use super::resolve_path;
-use super::should_skip_dir;
 use crate::tools::output_persist::persist_truncated_output;
 
 /// Glob tool — aligned with the TypeScript glob_tool.
@@ -50,14 +49,7 @@ fn collect_files(base: &Path, pattern: &str, results: &mut Vec<String>) {
     let walker = walkdir::WalkDir::new(base)
         .follow_links(true)
         .into_iter()
-        .filter_entry(|e| {
-            if e.file_type().is_dir() {
-                let name = e.file_name().to_string_lossy();
-                !should_skip_dir(&name)
-            } else {
-                true
-            }
-        });
+        .filter_entry(super::walk_filter_entry);
 
     for entry in walker {
         match entry {

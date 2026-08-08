@@ -714,6 +714,8 @@ export-fail = Failed to export messages: { $error }
 
 # ---- Shell Command (!cmd) ----
 shell-exit-code = [exit code: { $code }]
+shell-killed = [killed by signal]
+shell-blocked = Shell command is blocked until the current request completes
 shell-spawn-error = Failed to run shell command: { $error }
 shell-timeout = Shell command timed out and was killed
 shell-truncated = [output truncated, showing last { $max } characters]

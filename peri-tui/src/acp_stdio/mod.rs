@@ -91,9 +91,15 @@ pub async fn run_acp_stdio(cwd: String) -> anyhow::Result<()> {
             {
                 let ctx = ctx_clone.clone();
                 async move |req: ListSessionsRequest, responder, _cx: ConnectionTo<Client>| {
-                    let resp = session::control::handle_list(&ctx, req).await;
-                    let _ = responder.respond(resp);
-                    Ok(())
+                    // handle_list 失败时传播 JSON-RPC 错误（此前吞错返回空列表，
+                    // 客户端无法区分"无会话"与"列举失败"）。
+                    match session::control::handle_list(&ctx, req).await {
+                        Ok(resp) => {
+                            let _ = responder.respond(resp);
+                            Ok(())
+                        }
+                        Err(e) => Err(e),
+                    }
                 }
             },
             agent_client_protocol::on_receive_request!(),

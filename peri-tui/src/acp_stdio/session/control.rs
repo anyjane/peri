@@ -14,19 +14,22 @@ use super::super::context::StdioContext;
 pub(crate) async fn handle_list(
     ctx: &StdioContext,
     req: ListSessionsRequest,
-) -> ListSessionsResponse {
+) -> Result<ListSessionsResponse, Error> {
     let cwd_filter = req.cwd.as_ref().map(|p| p.to_string_lossy().to_string());
+    // 注意：stdio 端当前硬编码 include_hidden=false（与 server 端读
+    // includeHidden 不同）。隐藏会话过滤是 WebUI（server 传输）专属能力，
+    // IDE/stdio 客户端不可见——属已知特性边界（review C4）。
     let entries = peri_acp::dispatch::list_sessions_as_info(
         ctx.thread_store.as_ref(),
         cwd_filter.as_deref(),
         false,
     )
     .await
-    .unwrap_or_else(|e| {
+    .map_err(|e| {
         tracing::warn!(error = %e, "session/list: failed to list threads");
-        Vec::new()
-    });
-    ListSessionsResponse::new(entries)
+        Error::internal_error().data(format!("Failed to list sessions: {e}"))
+    })?;
+    Ok(ListSessionsResponse::new(entries))
 }
 
 /// session/cancel 核心逻辑
@@ -173,12 +176,9 @@ pub(crate) async fn handle_list_files(
     }
 
     let params = req.params();
-    let cwd = params.get("cwd").and_then(|v| v.as_str()).unwrap_or(".");
+    let cwd = peri_acp::dispatch::param_str(params, "cwd", ".");
     let path = params.get("path").and_then(|v| v.as_str());
-    let max_depth = params
-        .get("max_depth")
-        .and_then(|v| v.as_u64())
-        .map(|d| d as usize);
+    let max_depth = peri_acp::dispatch::param_u64(params, "max_depth").map(|d| d as usize);
     let name_filter = params.get("name_filter").and_then(|v| v.as_str());
 
     let resp = peri_acp::dispatch::list_files(cwd, path, max_depth, name_filter)
@@ -207,30 +207,30 @@ pub(crate) async fn handle_list_dirs(
     let path = params.get("path").and_then(|v| v.as_str());
 
     let resp = peri_acp::dispatch::list_dirs(cwd, path)
-        .map_err(|e| Error::invalid_request().data(e))?;
+        // 与 server 端一致：参数错误用 -32602（此前误用 -32600 invalid_request）
+        .map_err(|e| Error::invalid_params().data(e))?;
     let _ = responder.respond(resp);
     Ok(Handled::Yes)
 }
 
-/// workspace/open 核心逻辑：stdio 模式不支持目录切换，返回明确错误。
+/// workspace/open 核心逻辑：stdio 模式不支持目录切换，返回真正的 JSON-RPC 错误。
 ///
 /// 经 `UntypedMessage` 注册，仅处理 `workspace/open`，其余方法透传。
+/// 此前把 `{"error": {...}}` 塞进**成功 result**，客户端按 result.error 解析时
+/// 造成双信封歧义（server 端返回真 JSON-RPC error，同一方法两种线形）。
 pub(crate) async fn handle_open_workspace(
     _ctx: &StdioContext,
     req: UntypedMessage,
-    responder: Responder<serde_json::Value>,
+    _responder: Responder<serde_json::Value>,
 ) -> Result<Handled<(UntypedMessage, Responder<serde_json::Value>)>, Error> {
     if req.method() != "workspace/open" {
         return Ok(Handled::No {
-            message: (req, responder),
+            message: (req, _responder),
             retry: false,
         });
     }
 
-    let _ = responder.respond(serde_json::json!({
-        "error": { "code": -32601, "message": "workspace/open not supported in stdio mode" }
-    }));
-    Ok(Handled::Yes)
+    Err(Error::method_not_found().data("workspace/open not supported in stdio mode"))
 }
 
 /// session/read_file 核心逻辑：读取文件内容（支持行范围）。
@@ -249,19 +249,13 @@ pub(crate) async fn handle_read_file(
     }
 
     let params = req.params();
-    let cwd = params.get("cwd").and_then(|v| v.as_str()).unwrap_or(".");
+    let cwd = peri_acp::dispatch::param_str(params, "cwd", ".");
     let path = params
         .get("path")
         .and_then(|v| v.as_str())
         .ok_or_else(|| Error::invalid_request().data("missing path"))?;
-    let offset = params
-        .get("offset")
-        .and_then(|v| v.as_u64())
-        .map(|n| n as usize);
-    let limit = params
-        .get("limit")
-        .and_then(|v| v.as_u64())
-        .map(|n| n as usize);
+    let offset = peri_acp::dispatch::param_u64(params, "offset").map(|n| n as usize);
+    let limit = peri_acp::dispatch::param_u64(params, "limit").map(|n| n as usize);
 
     let resp = peri_acp::dispatch::read_file(cwd, path, offset, limit)
         .map_err(|e| Error::internal_error().data(e))?;

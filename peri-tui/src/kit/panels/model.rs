@@ -226,7 +226,11 @@ pub fn ModelPanel(mut hooks: Hooks) -> impl Into<AnyElement<'static>> {
                 })
                 .filter(|m| !m.is_empty())
                 .unwrap_or_else(|| key.to_string());
-            let window = if cfg.config.effective_context_1m(key) { "1m" } else { "200k" };
+            let window = if cfg.config.effective_context_1m(key) {
+                "1m"
+            } else {
+                "200k"
+            };
             (
                 prov.map(|p| p.display_name().to_string())
                     .unwrap_or_else(|| profile.provider.clone()),
@@ -590,12 +594,11 @@ fn edit_field(alias: String, field: usize, forward: bool) {
             }
         }
         FIELD_CONTEXT_1M => {
-            // 写回 profile + 顶层 legacy 字段，保证「面板显示值 = 生效值」。
-            // 仅写 profile 时，顶层 legacy context_1m=true 会吞掉关闭操作（effective 仍为 true）。
+            // 只写 profile（Option<bool>：Some(false) 显式关闭，可覆盖顶层 legacy）。
+            // 不再写顶层 legacy 字段：写它会连带翻转所有未显式设置档位的 1M 状态。
             if let Some(profile) = cfg.config.profiles.get_mut(&alias) {
-                profile.context_1m = !current_ctx;
+                profile.context_1m = Some(!current_ctx);
             }
-            cfg.config.context_1m = Some(!current_ctx);
         }
         _ => return,
     }

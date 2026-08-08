@@ -208,34 +208,40 @@ pub struct TuiAssistantBubble {
     /// Optional reasoning / thinking block (Anthropic extended thinking etc.).
     pub reasoning: Option<TuiReasoningBlock>,
     /// 结构标志：文本为 preformatted（如 `!cmd` shell 输出），渲染时**不经
-    /// markdown**，按原始换行分行。不参与 content_hash——shell 气泡只追加到
-    /// committed、不进 history/rewind，不会在缓存 slot 上与同文本 markdown
-    /// 气泡复用（见 message_area/render.rs vm_to_lines_cached）。
+    /// markdown**，按原始换行分行。纳入 `compute_hash`——preformatted 气泡
+    /// 与同文本 markdown 气泡 hash 不同，避免按 content_hash 分片的渲染缓存
+    /// 互相误命中（shell 气泡只追加到 committed、不进 history/rewind）。
     pub preformatted: bool,
     /// 内容哈希——rebuild 时用于检测是否需重新渲染
     pub content_hash: u64,
 }
 
 impl TuiAssistantBubble {
-    /// 计算包含 text + reasoning.text + reasoning.collapsed 的 hash。
+    /// 计算包含 text + reasoning.text + reasoning.collapsed + preformatted 的 hash。
     /// sync_cache 的增量路径、折叠归一化与 push_view_models 的折叠 pass
     /// 都用同一公式，保证修改 collapsed 后 hash 一致。
     ///
     /// 文本部分使用滚动哈希（[`tui_hash_roll`]）——流式追加时可由增量维护的
     /// 滚动值直接组合，避免每 token 对全量文本 format! + 哈希。
-    pub fn compute_hash(text: &str, reasoning: Option<&TuiReasoningBlock>) -> u64 {
+    pub fn compute_hash(
+        text: &str,
+        reasoning: Option<&TuiReasoningBlock>,
+        preformatted: bool,
+    ) -> u64 {
         let mut h = tui_hash_roll(text);
         if let Some(r) = reasoning {
             h = tui_hash_combine(h, tui_hash_roll(&r.text));
             h = tui_hash_combine(h, u64::from(r.collapsed));
         }
+        h = tui_hash_combine(h, u64::from(preformatted));
         h
     }
 
-    /// 根据 text + reasoning 当前值重算 content_hash。
+    /// 根据 text + reasoning + preformatted 当前值重算 content_hash。
     /// 修改 reasoning.collapsed 后必须调用，否则按 hash 分片的渲染缓存会命中旧值。
     pub fn recompute_hash(&mut self) {
-        self.content_hash = Self::compute_hash(&self.text, self.reasoning.as_ref());
+        self.content_hash =
+            Self::compute_hash(&self.text, self.reasoning.as_ref(), self.preformatted);
     }
 }
 

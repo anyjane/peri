@@ -55,7 +55,7 @@ pub async fn start_server(config: Config) -> anyhow::Result<()> {
 }
 
 /// 尝试用系统默认浏览器打开 URL。失败时静默跳过。
-fn open_browser(url: &str) {
+pub fn open_browser(url: &str) {
     let result = if cfg!(target_os = "macos") {
         std::process::Command::new("open").arg(url).spawn()
     } else if cfg!(target_os = "linux") {

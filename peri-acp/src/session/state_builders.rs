@@ -193,7 +193,7 @@ mod tests {
             api_key: "sk-test".to_string(),
             ..Default::default()
         }];
-        cfg.config.profiles.sonnet.context_1m = context_1m;
+        cfg.config.profiles.sonnet.context_1m = Some(context_1m);
         let provider = LlmProvider::from_config(&cfg).unwrap();
         (cfg, provider)
     }
@@ -248,12 +248,14 @@ mod tests {
     }
 
     /// [legacy] 顶层 `config.context_1m`（旧配置位置）作为全局默认生效：
-    /// profile.context_1m=false + 顶层 true → context_window 选项应为 1M。
+    /// profile 未设置（None）+ 顶层 true → context_window 选项应为 1M。
     #[test]
     fn test_context_window_顶层legacy_context_1m生效() {
         let (cfg, _provider) = make_config(false);
-        // 用户旧配置把 context_1m 写在 config 顶层（现在被 AppConfig.context_1m 吸收）
+        // 用户旧配置把 context_1m 写在 config 顶层（现在被 AppConfig.context_1m 吸收）；
+        // profile 未显式设置（None）时回退顶层 legacy。
         let mut cfg = cfg;
+        cfg.config.profiles.sonnet.context_1m = None;
         cfg.config.context_1m = Some(true);
         let provider = LlmProvider::from_config(&cfg).unwrap();
         let opts = build_config_options(&cfg, &provider, PermissionMode::Default);
@@ -266,6 +268,27 @@ mod tests {
             select_value(window),
             "1000000",
             "顶层 legacy context_1m=true 应使 context_window 显示 1M（否则状态栏误显示 200K）"
+        );
+    }
+
+    /// [regression] profile 显式 `Some(false)` 可关闭顶层 legacy 的 1M：
+    /// 旧实现中顶层 true 会吞掉 profile 的关闭操作，开关无效。
+    #[test]
+    fn test_context_window_profile显式关闭覆盖顶层legacy() {
+        let (cfg, _provider) = make_config(false); // profiles.sonnet.context_1m = Some(false)
+        let mut cfg = cfg;
+        cfg.config.context_1m = Some(true);
+        let provider = LlmProvider::from_config(&cfg).unwrap();
+        let opts = build_config_options(&cfg, &provider, PermissionMode::Default);
+
+        let window = opts
+            .iter()
+            .find(|o| o.id.0.as_ref() == "context_window")
+            .expect("config_options 应含 context_window");
+        assert_eq!(
+            select_value(window),
+            "200000",
+            "profile 显式关闭应覆盖顶层 legacy=true（旧实现被吞导致开关无效）"
         );
     }
 

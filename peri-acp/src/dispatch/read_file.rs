@@ -22,6 +22,9 @@ pub fn read_file(
         "total_lines": fc.total_lines,
         "truncated": fc.truncated,
         "is_dir": fc.is_dir,
+        // 行范围透传：前端按此渲染起始行号（range 请求时 line_start != 1）
+        "line_start": fc.line_start,
+        "line_end": fc.line_end,
     }))
 }
 
@@ -53,10 +56,18 @@ mod tests {
         let dir = tempfile::TempDir::new().unwrap();
         make_tree(dir.path());
 
-        let value =
-            read_file(dir.path().to_str().unwrap(), "src/main.rs", Some(1), Some(3)).unwrap();
+        let value = read_file(
+            dir.path().to_str().unwrap(),
+            "src/main.rs",
+            Some(1),
+            Some(3),
+        )
+        .unwrap();
         let content = value["content"].as_str().unwrap();
-        assert!(content.starts_with("line 1\nline 2\nline 3"), "实际: {content}");
+        assert!(
+            content.starts_with("line 1\nline 2\nline 3"),
+            "实际: {content}"
+        );
         assert_eq!(value["total_lines"], 50, "total_lines 应为文件全量行数");
     }
 

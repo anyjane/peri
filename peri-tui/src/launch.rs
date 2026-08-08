@@ -255,7 +255,14 @@ pub async fn build_app_and_acp(
             let (client_transport, server_transport) = mpsc_transport_pair();
             let registry = SessionRegistry::default();
             tokio::spawn(async move {
-                run_acp_server(Arc::new(server_transport), server_config, registry).await;
+                // TUI 是单长连接：断开即取消在途 prompt（语义不变）。
+                run_acp_server(
+                    Arc::new(server_transport),
+                    server_config,
+                    registry,
+                    Arc::new(std::sync::atomic::AtomicBool::new(true)),
+                )
+                .await;
             });
 
             let (acp_client, notification_rx) = AcpTuiClient::new(client_transport);

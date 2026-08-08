@@ -2,10 +2,6 @@ pub mod builtin;
 pub mod loader;
 pub mod tools;
 
-#[cfg(test)]
-#[path = "scratch_webui_verify_test.rs"]
-mod scratch_webui_verify_test;
-
 use std::{
     path::PathBuf,
     sync::{Arc, RwLock},

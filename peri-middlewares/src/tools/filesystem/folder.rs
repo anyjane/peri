@@ -6,7 +6,6 @@ use serde_json::Value;
 use tracing::debug;
 
 use super::resolve_path;
-use super::should_skip_dir;
 use crate::tools::output_persist::persist_truncated_output;
 
 /// folder_operations tool - 与 TypeScript folder_tool 对齐
@@ -126,13 +125,7 @@ fn deep_scan_folder(
         .max_depth(max_depth)
         .follow_links(false)
         .into_iter()
-        .filter_entry(|e| {
-            if e.file_type().is_dir() && e.depth() > 0 {
-                !should_skip_dir(&e.file_name().to_string_lossy())
-            } else {
-                true
-            }
-        });
+        .filter_entry(super::walk_filter_entry);
 
     // 收集所有非根条目
     struct Entry {

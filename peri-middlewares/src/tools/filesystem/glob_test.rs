@@ -1,6 +1,7 @@
 //! Tests for glob
 
 use super::*;
+use crate::tools::filesystem::should_skip_dir;
 
 #[tokio::test]
 async fn test_glob_match_simple() {

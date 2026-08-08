@@ -713,6 +713,8 @@ export-fail = 导出消息文本失败：{ $error }
 
 # ---- Shell Command (!cmd) ----
 shell-exit-code = [退出码: { $code }]
+shell-killed = [被信号终止]
+shell-blocked = 当前请求进行中，shell 命令暂不执行
 shell-spawn-error = shell 命令执行失败：{ $error }
 shell-timeout = shell 命令超时，已终止
 shell-truncated = [输出已截断，仅显示末尾 { $max } 字符]

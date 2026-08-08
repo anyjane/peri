@@ -71,6 +71,7 @@ pub enum RenderEvent {
     TextChunk {
         turn_id: TurnId,
         agent_id: AgentId,
+        #[serde(default)]
         message_id: crate::messages::MessageId,
         chunk: String,
     },
@@ -78,6 +79,7 @@ pub enum RenderEvent {
     ThinkingChunk {
         turn_id: TurnId,
         agent_id: AgentId,
+        #[serde(default)]
         message_id: crate::messages::MessageId,
         chunk: String,
     },

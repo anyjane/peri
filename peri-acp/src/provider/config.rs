@@ -74,9 +74,10 @@ pub struct ProfileConfig {
     /// 最大输出 token 数
     #[serde(default = "default_profile_max_tokens")]
     pub max_tokens: u32,
-    /// 是否启用 1M 上下文
-    #[serde(default)]
-    pub context_1m: bool,
+    /// 是否启用 1M 上下文。Option<bool>：None=未设置（回退顶层 legacy `context_1m`），
+    /// Some=true 显式开启，Some=false 显式关闭（覆盖 legacy，避免旧顶层字段吞掉关闭）。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub context_1m: Option<bool>,
 }
 
 impl Default for ProfileConfig {
@@ -86,7 +87,7 @@ impl Default for ProfileConfig {
             model: None,
             effort: default_profile_effort(),
             max_tokens: default_profile_max_tokens(),
-            context_1m: false,
+            context_1m: None,
         }
     }
 }
@@ -186,13 +187,13 @@ pub struct AppConfig {
 }
 
 impl AppConfig {
-    /// 某档位的生效 1M 上下文标记：profile 显式开启 → true；否则回退顶层 legacy
-    /// `context_1m`（旧配置把该字段写在 config 顶层）。Provider / executor /
-    /// config option / TUI 面板统一经此判断，保证「状态栏显示值 = 实际生效值」。
+    /// 某档位的生效 1M 上下文标记：profile 显式设置（on/off）优先；未设置（None）
+    /// 时回退顶层 legacy `context_1m`（旧配置把该字段写在 config 顶层）。Provider /
+    /// executor / config option / TUI 面板统一经此判断，保证「状态栏显示值 = 实际生效值」。
     pub fn effective_context_1m(&self, alias: &str) -> bool {
-        match self.profiles.get(alias) {
-            Some(p) if p.context_1m => true,
-            _ => self.context_1m.unwrap_or(false),
+        match self.profiles.get(alias).and_then(|p| p.context_1m) {
+            Some(v) => v,
+            None => self.context_1m.unwrap_or(false),
         }
     }
 

@@ -101,20 +101,6 @@
                              font-size: 12px; color: var(--dim); }
             .msg .thinking summary { cursor: pointer; color: var(--dim); }
             .msg .thinking pre { white-space: pre-wrap; margin-top: 4px; }
-            .toolcard { background: var(--panel2); border: 1px solid var(--border); border-radius: 6px;
-                        margin-bottom: 6px; font-size: 13px; }
-            .toolcard summary { padding: 6px 10px; cursor: pointer; display: flex; gap: 8px; align-items: center; }
-            .toolcard .dot { width: 8px; height: 8px; border-radius: 50%; background: var(--dim); flex-shrink: 0; }
-            .toolcard .dot.in_progress { background: var(--warn); animation: pulse 1s infinite; }
-            .toolcard .dot.completed { background: var(--ok); }
-            .toolcard .dot.failed { background: var(--err); }
-            .toolcard .tname { font-weight: 600; }
-            .toolcard .tstatus { color: var(--dim); font-size: 11px; }
-            .toolcard .body { padding: 4px 10px 8px; border-top: 1px solid var(--border); }
-            .toolcard pre { font-family: var(--mono); font-size: 12px; white-space: pre-wrap; word-break: break-all;
-                            max-height: 160px; overflow-y: auto; margin-top: 4px; }
-            .toolcard .lbl { color: var(--dim); font-size: 11px; margin-top: 6px; }
-            @keyframes pulse { 50% { opacity: 0.4; } }
             .md { line-height: 1.6; word-break: break-word; }
             .md h1, .md h2, .md h3 { margin: 8px 0 4px; }
             .md p { margin: 4px 0; }
@@ -387,6 +373,8 @@
                     // 导致 submitPrompt 挂起、停止按钮与输入队列永久卡死（断线楔死）。
                     this.pending.forEach((p) => p.reject({ code: -32000, message: "连接已断开" }));
                     this.pending.clear();
+                    // 清空 AskUser 模态框队列（stale 弹窗 / askActive 卡死）
+                    rejectAskModals();
                     // 重置流式分组与运行态：遗留的 curAssistant 属于旧连接，作废。
                     State.prompting = false;
                     State.cancelRequested = false;
@@ -413,7 +401,12 @@
                         const req = this.reqHandlers[msg.method];
                         if (req) {
                             // 服务端发起的请求 → 执行 handler 并回发 `{id,result}` / `{id,error}`
-                            Promise.resolve(req(msg.params || {})).then(
+                            // handler 的同步 throw 也走 reject 分支（否则异常逸出 onmessage，
+                            // 帧被丢弃、服务端空等 30s 超时）。
+                            let p;
+                            try { p = Promise.resolve(req(msg.params || {})); }
+                            catch (e) { p = Promise.reject(e); }
+                            p.then(
                                 (result) => this.sendJson({ id: msg.id, result }),
                                 (error) => this.sendJson({
                                     id: msg.id,
@@ -523,11 +516,21 @@
             });
         }
 
+        // 断线/接管时清空 AskUser 模态框队列：resolve 所有排队项为"取消"并复位
+        // askActive。否则 onclose 后队列仍会弹出 stale 模态框（服务端请求已
+        // 超时/取消），且 askActive 卡 true 会永久阻塞 pumpAskQueue（modal 楔死）。
+        function rejectAskModals() {
+            if (!askActive && !askQueue.length) return;
+            $("ask-box").style.display = "none";
+            askActive = false;
+            const stale = askQueue.splice(0);
+            for (const item of stale) item.resolve({ action: null, values: {} });
+        }
+
         function pumpAskQueue() {
             if (askActive || !askQueue.length) return;
             askActive = true;
-            const item = askQueue.shift();
-            const box = $("ask-box");
+            const item = askQueue.shift();            const box = $("ask-box");
             $("ask-title").textContent = item.title;
             const body = $("ask-body");
             body.innerHTML = item.bodyHtml || "";
@@ -559,8 +562,11 @@
                 const values = {};
                 body.querySelectorAll("[data-k]").forEach((el) => { values[el.dataset.k] = el.value; });
                 for (const key of new Set(Array.from(body.querySelectorAll("[data-multi]")).map((el) => el.dataset.multi))) {
-                    values[key] = Array.from(body.querySelectorAll(`[data-multi="${key}"]`))
-                        .filter((el) => el.checked).map((el) => el.value);
+                    // 用 dataset 过滤而非 `[data-multi="${key}"]` 属性选择器拼接——
+                    // key 含引号/特殊字符会破坏 CSS 选择器（review）。
+                    values[key] = Array.from(body.querySelectorAll("[data-multi]"))
+                        .filter((el) => el.dataset.multi === key && el.checked)
+                        .map((el) => el.value);
                 }
                 box.style.display = "none";
                 askActive = false;
@@ -626,7 +632,7 @@
                         defaultValue: p.default || [],
                     };
                 }
-                if (options.length) return { key, label, description, kind: "select", options, defaultValue: p.default || options[0] && options[0].value };
+                if (options.length) return { key, label, description, kind: "select", options, defaultValue: p.default || (options[0] && options[0].value) };
                 return { key, label, description, kind: "text", defaultValue: p.default || "" };
             });
             const bodyHtml = params.message ? `<div>${esc(params.message)}</div>` : "";
@@ -687,7 +693,6 @@
             configOptions: null,   // {model, context_window, thinking_effort}
             messages: [],          // 当前线程消息（{kind, ...}）
             msgEls: new Map(),     // messageId -> DOM
-            toolCards: new Map(),  // tool_call_id -> DOM
             curUser: null,         // 流式分组：当前累积中的 user 消息
             curAssistant: null,    // 流式分组：当前累积中的 assistant 消息（text + thought）
             lastAppend: null,      // 最近一次追加的元素/消息，用于判断 chunk 连续性
@@ -1065,7 +1070,7 @@
         const messagesEl = $("messages");
 
         function clearMessages() {
-            State.messages = []; State.msgEls.clear(); State.toolCards.clear();
+            State.messages = []; State.msgEls.clear();
             State.curUser = null; State.curAssistant = null; State.lastAppend = null;
             State.turnThoughtMsg = null;
             messagesEl.innerHTML = "";
@@ -1296,46 +1301,15 @@
             renderMessage(State.turnThoughtMsg);
         }
 
-        // 工具调用
+        // 工具调用：不在消息流渲染工具卡片（grep/read/bash 等低层工具调用对用户无价值）。
+        // 仅保留消息边界语义：工具调用后后续 assistant chunk 开新消息（lastAppend 置空，
+        // 使无 messageId 的正文 chunk 不并入工具调用前的旧消息）。
         function onToolCall(u) {
-            const id = u.tool_call_id || u.toolCallId;
-            const card = document.createElement("details");
-            card.className = "toolcard";
-            card.open = false;
-            const status = u.status || "pending";
-            const name = u.title || "";
-            card.innerHTML = `<summary>
-                <span class="dot ${esc(status)}"></span>
-                <span class="tname">${esc(name)}</span>
-                <span class="tstatus">${esc(status)}</span></summary>
-                <div class="body">
-                    ${u.raw_input !== undefined && u.raw_input !== null ? `<div class="lbl">输入</div><pre>${esc(prettyJson(u.raw_input))}</pre>` : ""}
-                    <div class="lbl">输出</div><pre class="tout"></pre>
-                </div>`;
-            messagesEl.appendChild(card);
-            State.toolCards.set(id, card);
-            State.lastAppend = card;   // 工具调用是消息边界：后续 assistant chunk 开新消息
-            scrollBottom();
+            State.lastAppend = null;
         }
 
-        function onToolCallUpdate(u) {
-            const id = u.tool_call_id || u.toolCallId;
-            const card = State.toolCards.get(id);
-            if (!card) return;
-            const f = u.fields || {};
-            if (f.status) {
-                card.querySelector(".dot").className = "dot " + esc(f.status);
-                card.querySelector(".tstatus").textContent = f.status;
-            }
-            if (f.title) card.querySelector(".tname").textContent = f.title;
-            const out = f.raw_output !== undefined ? f.raw_output : u.raw_output;
-            if (out !== undefined && out !== null) {
-                card.querySelector(".tout").textContent = prettyJson(out);
-            }
-            if (f.status === "completed" || f.status === "failed") {
-                card.classList.add("done");
-            }
-        }
+        // 工具卡片已不渲染，状态更新无需处理。
+        function onToolCallUpdate(u) {}
 
         function prettyJson(v) {
             if (typeof v === "string") return v;
@@ -1795,9 +1769,18 @@
             $("btn-new-session").onclick = newSession;
             $("session-search").oninput = renderSessionList;
             $("workspace-select").onchange = () => {
-                State.currentCwd = $("workspace-select").value || ".";
-                refreshFileTree();
-                renderSessionList();
+                const cwd = $("workspace-select").value || ".";
+                if (cwd !== State.currentCwd) {
+                    // 选择历史工作区 = 真正切换到该目录（workspace/open + 重连）。
+                    // 仅切过滤会导致 session/new（web 模式强制 active_cwd）把新会话
+                    // 创建在旧目录、且不出现在该工作区的会话列表里。
+                    $("dir-path").value = cwd;
+                    confirmOpenDir();
+                } else {
+                    State.currentCwd = cwd;
+                    refreshFileTree();
+                    renderSessionList();
+                }
             };
             $("btn-open-dir").onclick = openDirPanel;
             $("dir-cancel").onclick = () => { $("dir-box").style.display = "none"; };

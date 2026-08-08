@@ -57,10 +57,14 @@ pub(super) fn handle_turn_interrupted(state: &mut BridgeState, _reason: &str) {
     // 仅当有 last_submitted_text 时才执行（正常情况下 LocalUserBubble 已到达）。
     if state.current_turn.is_empty() && state.last_submitted_text.is_some() {
         let restore_text = state.last_submitted_text.take().unwrap();
-        // 移除 committed 中最后一条用户气泡
-        if let Some(last) = state.committed.last()
-            && matches!(last, TuiRenderUnit::TuiUserBubble(_))
-        {
+        // 仅当 committed 尾部确为"与本次提交文本一致的用户气泡"时才移除：
+        // shell 命令气泡 / 其它非 prompt 气泡不会写入 last_submitted_text，
+        // 但保留此校验防止任何 stale 状态误删已完成的气泡（回归：!cmd 结果孤儿化）。
+        let tail_matches = match state.committed.last() {
+            Some(TuiRenderUnit::TuiUserBubble(b)) => b.text == restore_text,
+            _ => false,
+        };
+        if tail_matches {
             let last_idx = state.committed.len().saturating_sub(1);
             state.committed.remove(last_idx);
         }
@@ -165,7 +169,11 @@ pub(super) fn handle_session_replay_done(state: &mut BridgeState) {
 }
 
 pub(super) fn handle_local_user_bubble(state: &mut BridgeState, text: &str) {
-    state.last_submitted_text = Some(text.to_string());
+    // `!cmd` shell 气泡不属于"等待零产出回滚的 agent prompt"：不写入
+    // last_submitted_text，否则回滚会误删已完成的 shell 结果并把命令塞回输入框。
+    if !text.starts_with('!') {
+        state.last_submitted_text = Some(text.to_string());
+    }
     state
         .committed
         .push_back(TuiRenderUnit::TuiUserBubble(TuiUserBubble::new(
@@ -212,7 +220,12 @@ pub(super) fn handle_committed_assistant_text(
 /// 但 `preformatted: true`——渲染时保留原始换行，不经 markdown（soft-break 会把
 /// 单换行折叠成空格，破坏 `ls -l` 等逐行输出）。
 pub(super) fn handle_committed_shell_text(state: &mut BridgeState, text: &str) {
-    let content_hash = tui_hash_str(&format!("!|{}", text));
+    // shell 结果不属于待回滚的 agent prompt：清除 stale last_submitted_text，
+    // 防止后续 keepgoing→取消 时零产出回滚误删 shell 结果/恢复旧文本。
+    state.last_submitted_text = None;
+    // 走标准 hash 公式（preformatted=true 参与），不再用 `!|` 前缀 hack：
+    // preformatted 与 markdown 同文本气泡 hash 不同，缓存互不误命中。
+    let content_hash = TuiAssistantBubble::compute_hash(text, None, true);
     let vm = TuiRenderUnit::TuiAssistantBubble(TuiAssistantBubble {
         text: text.to_string(),
         reasoning: None,

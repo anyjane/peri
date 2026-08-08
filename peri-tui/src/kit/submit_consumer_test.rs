@@ -125,8 +125,12 @@ async fn test_shell_command_submit_does_not_create_session() {
     let (client, _server_transport) = make_client_without_pump();
     let cwd = ".".to_string();
 
-    let result = handle_submit(&client, &cwd, SubmitRequest::ShellCommand("echo x".to_string()))
-        .await;
+    let result = handle_submit(
+        &client,
+        &cwd,
+        SubmitRequest::ShellCommand("echo x".to_string()),
+    )
+    .await;
     assert!(result.is_ok());
     assert!(
         !client.has_session(),
@@ -171,16 +175,56 @@ async fn test_run_shell_command_reports_nonzero_exit() {
     );
 }
 
+/// [回归] 被信号杀死（kill -9 / OOM）时 code() 为 None，此前无任何失败提示。
+#[cfg(unix)]
+#[tokio::test]
+async fn test_run_shell_command_reports_signal_kill() {
+    let out = run_shell_command(".", "kill -9 $$").await;
+    assert!(
+        out.text.contains("shell-killed")
+            || out.text.contains("killed by signal")
+            || out.text.contains("信号"),
+        "被信号杀死的命令应显式提示失败，实际输出: {}",
+        out.text
+    );
+}
+
+/// [回归] 超大输出：读取阶段按字节上限截断（此前 wait_with_output 全量缓冲，
+/// `!yes` 等命令可 OOM；且截断无提示）。
+#[cfg(unix)]
+#[tokio::test]
+async fn test_run_shell_command_caps_large_output() {
+    let out = run_shell_command(".", "head -c 200000 /dev/zero | tr '\\0' 'x'").await;
+    assert!(
+        out.text.contains("shell-truncated") || out.text.len() < 60_000,
+        "超大输出应截断（带提示或体积受控），实际长度: {}",
+        out.text.len()
+    );
+}
+
 #[test]
 fn test_cap_shell_output_keeps_short_output() {
-    assert_eq!(cap_shell_output(b"hello world"), "hello world");
+    assert_eq!(cap_shell_output(b"hello world", false), "hello world");
+}
+
+#[test]
+fn test_cap_shell_output_read_truncated_即使字符未超上限也提示() {
+    // 读取阶段按字节上限截断（read_truncated=true）→ 必须出现截断提示，
+    // 即使最终字符数未超过 CHAR 上限（否则"静默丢弃输出"无感知）。
+    // i18n bundle 初始化与否分别返回 key 或本地化文本。
+    let out = cap_shell_output(b"x", true);
+    assert!(
+        out.contains("shell-truncated") || out.contains("output truncated") || out.contains("截断"),
+        "应带截断提示，实际: {out}"
+    );
+    assert!(out.ends_with('x'));
 }
 
 #[test]
 fn test_cap_shell_output_truncates_keeping_tail() {
     let tail_marker = "TAIL-END";
     let long = format!("{}{tail_marker}", "x".repeat(SHELL_OUTPUT_CAP_CHARS * 2));
-    let out = cap_shell_output(long.as_bytes());
+    let out = cap_shell_output(long.as_bytes(), false);
     // 截断提示在前，开头的 x 洪流被丢弃
     assert!(!out.starts_with('x'), "开头应被截断");
     assert!(out.ends_with(tail_marker), "末尾内容应保留");

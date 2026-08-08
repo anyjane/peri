@@ -244,7 +244,7 @@ pub(crate) async fn run_shell_command(cwd: &str, cmd: &str) -> ShellOutcome {
         command.process_group(0);
     }
 
-    let child = match command.spawn() {
+    let mut child = match command.spawn() {
         Ok(c) => c,
         Err(e) => {
             return ShellOutcome {
@@ -256,9 +256,30 @@ pub(crate) async fn run_shell_command(cwd: &str, cmd: &str) -> ShellOutcome {
         }
     };
     let pid = child.id();
+    let stdout = child.stdout.take();
+    let stderr = child.stderr.take();
 
-    let output = match tokio::time::timeout(SHELL_COMMAND_TIMEOUT, child.wait_with_output()).await {
-        Ok(Ok(output)) => output,
+    let result = tokio::time::timeout(SHELL_COMMAND_TIMEOUT, async {
+        // 并发读取 stdout/stderr 两个管道，边读边按字节上限截断——避免
+        // wait_with_output 先全量缓冲（`!yes` 等超大输出可 OOM）。截断按字节
+        // 近似，最终展示仍走 char-safe 的 cap_shell_output。输出顺序固定为
+        // stdout 在前 stderr 在后（无法重建真实交错，属已知取舍）。
+        let out_fut = read_pipe_capped(stdout, SHELL_OUTPUT_CAP_CHARS);
+        let err_fut = read_pipe_capped(stderr, SHELL_OUTPUT_CAP_CHARS);
+        let ((out, out_t), (err, err_t)) = tokio::join!(out_fut, err_fut);
+        let truncated = out_t || err_t;
+        // 读取到上限后停止排空管道：若不杀进程组，子进程会因写满管道阻塞，
+        // child.wait() 将挂到超时
+        if truncated {
+            kill_shell_group(pid);
+        }
+        let status = child.wait().await?;
+        Ok::<_, std::io::Error>((status, out, err, truncated))
+    })
+    .await;
+
+    let (status, out, err, truncated) = match result {
+        Ok(Ok(v)) => v,
         Ok(Err(e)) => {
             return ShellOutcome {
                 text: i18n::tr_args(
@@ -268,29 +289,69 @@ pub(crate) async fn run_shell_command(cwd: &str, cmd: &str) -> ShellOutcome {
             };
         }
         Err(_) => {
-            // 超时：kill_on_drop 已随 future 丢弃终止 shell，这里显式杀进程组兜底
-            if let Some(pid) = pid {
-                peri_middlewares::process::kill_process_group(pid, "KILL");
-            }
+            // 超时：显式杀进程组兜底（kill_on_drop 只杀直接子进程，bash 的
+            // 孙进程可能存活）
+            kill_shell_group(pid);
             return ShellOutcome {
                 text: i18n::tr("shell-timeout"),
             };
         }
     };
 
-    let mut combined = output.stdout;
-    combined.extend_from_slice(&output.stderr);
-    let mut text = cap_shell_output(&combined);
-    if !output.status.success()
-        && let Some(code) = output.status.code()
-    {
+    let mut combined = out;
+    combined.extend_from_slice(&err);
+    let mut text = cap_shell_output(&combined, truncated);
+    if !status.success() {
         text.push('\n');
-        text.push_str(&i18n::tr_args(
-            "shell-exit-code",
-            &[("code".into(), FluentValue::from(code))],
-        ));
+        match status.code() {
+            Some(code) => text.push_str(&i18n::tr_args(
+                "shell-exit-code",
+                &[("code".into(), FluentValue::from(code))],
+            )),
+            None => {
+                // 被信号杀死（kill -9 / OOM）：code() 为 None，需显式提示失败
+                text.push_str(&i18n::tr("shell-killed"));
+            }
+        }
     }
     ShellOutcome { text }
+}
+
+/// 杀进程组（pid 为 None 时 no-op）。
+fn kill_shell_group(pid: Option<u32>) {
+    if let Some(pid) = pid {
+        peri_middlewares::process::kill_process_group(pid, "KILL");
+    }
+}
+
+/// 读取管道到 EOF 或 `cap_bytes` 上限；返回（内容, 是否触顶截断）。
+/// 触顶后不再读取（上层负责杀进程组，避免写满管道阻塞）。
+async fn read_pipe_capped<R: tokio::io::AsyncRead + Unpin>(
+    reader: Option<R>,
+    cap_bytes: usize,
+) -> (Vec<u8>, bool) {
+    use tokio::io::AsyncReadExt;
+    let mut reader = match reader {
+        Some(r) => r,
+        None => return (Vec::new(), false),
+    };
+    let mut buf: Vec<u8> = Vec::with_capacity(cap_bytes.min(65536));
+    let mut tmp = [0u8; 4096];
+    loop {
+        match reader.read(&mut tmp).await {
+            Ok(0) => break,
+            Ok(n) => {
+                if buf.len() + n > cap_bytes {
+                    let room = cap_bytes.saturating_sub(buf.len());
+                    buf.extend_from_slice(&tmp[..room]);
+                    return (buf, true);
+                }
+                buf.extend_from_slice(&tmp[..n]);
+            }
+            Err(_) => break,
+        }
+    }
+    (buf, false)
 }
 
 /// shell 执行结果：`text` 为可直接渲染的气泡文本。
@@ -300,16 +361,19 @@ pub(crate) struct ShellOutcome {
 
 /// 将 shell 输出转换为气泡文本：超长时保留末尾 `SHELL_OUTPUT_CAP_CHARS` 字符，
 /// 并在开头标注截断提示（命令输出通常尾部信息更有价值，如构建错误）。
-fn cap_shell_output(bytes: &[u8]) -> String {
+/// `read_truncated`：读取阶段已按字节上限截断——此时即使字符数未超上限也要提示。
+fn cap_shell_output(bytes: &[u8], read_truncated: bool) -> String {
     let lossy = String::from_utf8_lossy(bytes);
     let total = lossy.chars().count();
-    if total <= SHELL_OUTPUT_CAP_CHARS {
+    let over = total > SHELL_OUTPUT_CAP_CHARS;
+    if !over && !read_truncated {
         return lossy.into_owned();
     }
-    let keep: String = lossy
-        .chars()
-        .skip(total - SHELL_OUTPUT_CAP_CHARS)
-        .collect();
+    let keep: String = if over {
+        lossy.chars().skip(total - SHELL_OUTPUT_CAP_CHARS).collect()
+    } else {
+        lossy.into_owned()
+    };
     format!(
         "{}\n\n{}",
         i18n::tr_args(

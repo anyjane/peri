@@ -65,9 +65,9 @@ fn test_content_hash_returns_inner_field_for_each_variant() {
 #[test]
 fn test_compute_hash_no_reasoning_only_hashes_text() {
     // 无 reasoning：hash 只基于 text
-    let h1 = TuiAssistantBubble::compute_hash("hello", None);
-    let h2 = TuiAssistantBubble::compute_hash("hello", None);
-    let h3 = TuiAssistantBubble::compute_hash("world", None);
+    let h1 = TuiAssistantBubble::compute_hash("hello", None, false);
+    let h2 = TuiAssistantBubble::compute_hash("hello", None, false);
+    let h3 = TuiAssistantBubble::compute_hash("world", None, false);
     assert_eq!(h1, h2, "相同 text 应有相同 hash");
     assert_ne!(h1, h3, "不同 text 应有不同 hash");
 }
@@ -84,8 +84,8 @@ fn test_compute_hash_includes_collapsed_state() {
         text: "thinking".into(),
         collapsed: true,
     };
-    let h_open = TuiAssistantBubble::compute_hash("reply", Some(&reasoning_open));
-    let h_collapsed = TuiAssistantBubble::compute_hash("reply", Some(&reasoning_collapsed));
+    let h_open = TuiAssistantBubble::compute_hash("reply", Some(&reasoning_open), false);
+    let h_collapsed = TuiAssistantBubble::compute_hash("reply", Some(&reasoning_collapsed), false);
     assert_ne!(
         h_open, h_collapsed,
         "collapsed 状态变化时 content_hash 必须变化"
@@ -102,8 +102,8 @@ fn test_compute_hash_includes_reasoning_text() {
         text: "thought B".into(),
         collapsed: false,
     };
-    let h1 = TuiAssistantBubble::compute_hash("reply", Some(&r1));
-    let h2 = TuiAssistantBubble::compute_hash("reply", Some(&r2));
+    let h1 = TuiAssistantBubble::compute_hash("reply", Some(&r1), false);
+    let h2 = TuiAssistantBubble::compute_hash("reply", Some(&r2), false);
     assert_ne!(h1, h2, "reasoning.text 变化时 content_hash 必须变化");
 }
 
@@ -120,7 +120,11 @@ fn test_recompute_hash_after_collapse_change() {
         preformatted: false,
         content_hash: 0,
     };
-    bubble.content_hash = TuiAssistantBubble::compute_hash(&bubble.text, bubble.reasoning.as_ref());
+    bubble.content_hash = TuiAssistantBubble::compute_hash(
+        &bubble.text,
+        bubble.reasoning.as_ref(),
+        bubble.preformatted,
+    );
     let initial_hash = bubble.content_hash;
     // 修改 collapsed 状态
     bubble.reasoning.as_mut().unwrap().collapsed = true;
@@ -133,7 +137,11 @@ fn test_recompute_hash_after_collapse_change() {
         "recompute_hash 后 content_hash 必须反映新 collapsed"
     );
     // 验证 recompute_hash 的结果与 compute_hash 一致
-    let expected = TuiAssistantBubble::compute_hash(&bubble.text, bubble.reasoning.as_ref());
+    let expected = TuiAssistantBubble::compute_hash(
+        &bubble.text,
+        bubble.reasoning.as_ref(),
+        bubble.preformatted,
+    );
     assert_eq!(bubble.content_hash, expected);
 }
 
@@ -146,7 +154,7 @@ fn test_recompute_hash_no_reasoning_hashes_text_only() {
         content_hash: 0,
     };
     bubble.recompute_hash();
-    let expected = TuiAssistantBubble::compute_hash(&bubble.text, None);
+    let expected = TuiAssistantBubble::compute_hash(&bubble.text, None, bubble.preformatted);
     assert_eq!(bubble.content_hash, expected);
 }
 

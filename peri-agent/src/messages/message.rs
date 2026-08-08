@@ -21,8 +21,11 @@ impl From<uuid::Uuid> for MessageId {
 }
 
 impl Default for MessageId {
+    /// 稳定"无值"标记（nil UUID），而非每次随机——随机 default 使同一次工具调用的
+    /// ToolStarted/ToolEnded 拿到两个不可关联的 id（分组按 id 失效），且旧事件记录
+    /// 经 `#[serde(default)]` 反序列化时结果不稳定。需要新鲜 id 请显式 `MessageId::new()`。
     fn default() -> Self {
-        Self::new()
+        Self(uuid::Uuid::nil())
     }
 }
 

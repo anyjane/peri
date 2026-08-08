@@ -28,6 +28,50 @@ const COLLAPSED_BY_DEFAULT: &[&str] = &[
 const AUTO_EXPAND: &[&str] = &["AgentResult", "ExecuteExtraTool", "SearchExtraTools"];
 const FORCE_EXPAND_ON_COMPLETE: &[&str] = &[];
 
+/// 清理 shell 输出中的控制字符：剥离 ANSI 转义序列（CSI `ESC[..]` / OSC `ESC]..BEL` /
+/// 单字符转义）与除 `\n`/`\t` 外的 C0 控制符（含孤立 `\r`）。
+/// 防止 `!printf '\033]0;bye\007'` 等彩色/标题序列注入终端渲染层。
+fn sanitize_shell_text(s: &str) -> String {
+    let mut out = String::with_capacity(s.len());
+    let mut it = s.chars().peekable();
+    while let Some(c) = it.next() {
+        if c == '\u{1b}' {
+            // 丢弃 ESC 起始的控制序列直到终结符：
+            //  - CSI: ESC [ <param bytes 0x30-0x3f> <final 0x40-0x7e>
+            //  - OSC: ESC ] ... BEL(0x07) 或 ESC \
+            //  - 单字符转义: ESC <任一字符>
+            let mut is_csi = false;
+            let mut is_osc = false;
+            for c2 in it.by_ref() {
+                if is_csi {
+                    if ('\u{40}'..='\u{7e}').contains(&c2) {
+                        break; // final byte
+                    }
+                    continue;
+                }
+                if is_osc {
+                    if c2 == '\u{7}' || c2 == '\u{1b}' {
+                        break; // BEL 或 ESC \（后续字符一并丢弃）
+                    }
+                    continue;
+                }
+                match c2 {
+                    '[' => is_csi = true,
+                    ']' => is_osc = true,
+                    _ => break, // 单字符转义：丢弃该字符即结束
+                }
+            }
+            continue;
+        }
+        // 保留 \n 与 \t，丢弃其余控制符（含孤立 \r；\r\n 统一按 \n 处理）
+        if c != '\n' && c != '\t' && c.is_control() {
+            continue;
+        }
+        out.push(c);
+    }
+    out
+}
+
 pub(super) fn compact_summary(text: &str, max_chars: usize) -> String {
     let joined = text
         .lines()
@@ -192,8 +236,10 @@ pub(super) fn vm_to_lines_cached(
             if data.preformatted {
                 if !data.text.is_empty() {
                     // 去除尾部换行（与 markdown 路径 trim_trailing_blanks 口径一致），
-                    // 保留输出内部的空行（echo;echo 的分隔行）。
-                    let trimmed = data.text.trim_end_matches('\n');
+                    // 保留输出内部的空行（echo;echo 的分隔行）。先清理控制字符
+                    // （ANSI 序列/孤立 \r），防止 `!printf '\033]0;x\007'` 注入终端。
+                    let cleaned = sanitize_shell_text(&data.text);
+                    let trimmed = cleaned.trim_end_matches('\n');
                     for line in trimmed.split('\n') {
                         lines.push(Line::raw(line.to_string()));
                     }

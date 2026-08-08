@@ -1,5 +1,6 @@
 //! 会话配置：set_mode / set_config_option / update_config。
 
+use crate::app::agent::LlmProvider;
 use agent_client_protocol::{
     Client, ConnectionTo, Error, Handled, Responder, UntypedMessage,
     schema::v1::{
@@ -8,7 +9,6 @@ use agent_client_protocol::{
     },
 };
 use peri_acp::session::state_builders::{apply_profile_effort, parse_permission_mode};
-use crate::app::agent::LlmProvider;
 
 use super::super::{context::StdioContext, model, notification};
 
@@ -73,7 +73,7 @@ pub(crate) async fn handle_set_config_option(
                         let mut c = ctx.peri_config.write();
                         let alias = c.config.active_alias.clone();
                         if let Some(profile) = c.config.profiles.get_mut(&alias) {
-                            profile.context_1m = enabled;
+                            profile.context_1m = Some(enabled);
                         }
                     }
                     tracing::info!(enabled = %enabled, "Context 1M changed via configOption");

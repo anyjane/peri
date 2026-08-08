@@ -606,7 +606,12 @@ fn test_preformatted_bubble_preserves_newlines() {
     assert_eq!(lines.len(), 3, "三行 shell 输出 → 三行（尾部换行被裁剪）");
     let joined: Vec<String> = lines
         .iter()
-        .map(|l| l.spans.iter().map(|s| s.content.as_ref()).collect::<String>())
+        .map(|l| {
+            l.spans
+                .iter()
+                .map(|s| s.content.as_ref())
+                .collect::<String>()
+        })
         .collect();
     assert_eq!(joined[0], "total 12");
     assert_eq!(joined[1], "-rw-r--r-- 1 abc abc 10 file1");
@@ -625,6 +630,49 @@ fn test_preformatted_bubble_keeps_internal_blank_lines() {
     let lines = vm_to_lines(&vm, 80);
     assert_eq!(lines.len(), 3, "a + 空行 + b（尾部空行裁剪）");
     assert!(lines[1].spans.is_empty(), "中间行为空行");
+}
+
+/// [回归] shell 输出中的 ANSI 控制序列与孤立 `\r` 必须被剥离，防止注入终端。
+#[test]
+fn test_preformatted_bubble_strips_ansi_control_sequences() {
+    let vm = TuiRenderUnit::TuiAssistantBubble(TuiAssistantBubble {
+        // CSI 颜色 + OSC 标题 + 孤立 CR + 制表符（保留）
+        text: "\u{1b}[31mred\u{1b}[0m\r\nnext\u{1b}]0;title\u{7}\tkeep\n".to_string(),
+        reasoning: None,
+        preformatted: true,
+        content_hash: 9,
+    });
+    let lines = vm_to_lines(&vm, 80);
+    let joined: Vec<String> = lines
+        .iter()
+        .map(|l| {
+            l.spans
+                .iter()
+                .map(|s| s.content.as_ref())
+                .collect::<String>()
+        })
+        .collect();
+    assert_eq!(
+        joined,
+        vec!["red", "next\tkeep"],
+        "ANSI 序列与 CR 应被剥离，实际: {joined:?}"
+    );
+}
+
+/// [回归] sanitize_shell_text 直接单测。
+#[test]
+fn test_sanitize_shell_text_strips_escape_and_controls() {
+    use super::sanitize_shell_text;
+    assert_eq!(
+        sanitize_shell_text("a\u{1b}[31mb\u{1b}[0mc\r\nd\u{1b}]0;t\u{7}e"),
+        "abc\nde"
+    );
+    assert_eq!(sanitize_shell_text("x\ty\tz"), "x\ty\tz", "制表符应保留");
+    assert_eq!(
+        sanitize_shell_text("\u{7}\u{8}\u{1b}c\u{0}"),
+        "",
+        "其余控制符应剥离"
+    );
 }
 
 /// preformatted 气泡不渲染 md 复制按钮（按钮语义是复制 markdown 源文本）。

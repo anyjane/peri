@@ -113,8 +113,7 @@ pub(crate) async fn handle_request(
 
         "workspace/list_dirs" => {
             let path = params.get("path").and_then(|v| v.as_str());
-            dispatch::list_dirs(&cfg.active_cwd, path)
-                .map_err(|e| AcpError::new(-32602, e))
+            dispatch::list_dirs(&cfg.active_cwd, path).map_err(|e| AcpError::new(-32602, e))
         }
 
         "workspace/open" => {
@@ -289,7 +288,7 @@ pub(crate) async fn handle_request(
                         let mut c = cfg.peri_config.write();
                         let alias = c.config.active_alias.clone();
                         if let Some(profile) = c.config.profiles.get_mut(&alias) {
-                            profile.context_1m = enabled;
+                            profile.context_1m = Some(enabled);
                             updated = true;
                         }
                     }
@@ -451,6 +450,13 @@ pub(crate) async fn handle_request(
                 .await
                 .map_err(|e| AcpError::new(-32603, format!("Failed to set hidden: {e}")))?;
             tracing::info!(session_id = %req_session_id, hidden = %hidden, "session/set_hidden");
+            // 广播 hidden 变更（review C4）：其他在线客户端即时感知，而非仅 WebUI。
+            super::notify::send_session_info_update_with_hidden(
+                transport.as_ref(),
+                req_session_id,
+                hidden,
+            )
+            .await;
             serde_json::to_value(serde_json::json!({
                 "sessionId": req_session_id,
                 "hidden": hidden,
@@ -459,40 +465,28 @@ pub(crate) async fn handle_request(
             .map_err(|e| AcpError::new(-32603, format!("Serialize failed: {e}")))
         }
 
-        "session/list_workspaces" => {
-            dispatch::list_workspaces(cfg.thread_store.as_ref())
-                .await
-                .map_err(|e| AcpError::new(-32603, e))
-        }
+        "session/list_workspaces" => dispatch::list_workspaces(cfg.thread_store.as_ref())
+            .await
+            .map_err(|e| AcpError::new(-32603, e)),
 
         "session/list_files" => {
-            let cwd = params.get("cwd").and_then(|v| v.as_str()).unwrap_or(".");
+            let cwd = dispatch::param_str(params, "cwd", ".");
             let path = params.get("path").and_then(|v| v.as_str());
-            let max_depth = params
-                .get("max_depth")
-                .and_then(|v| v.as_u64())
-                .map(|d| d as usize);
+            let max_depth = dispatch::param_u64(params, "max_depth").map(|d| d as usize);
             let name_filter = params.get("name_filter").and_then(|v| v.as_str());
             dispatch::list_files(cwd, path, max_depth, name_filter)
                 .map_err(|e| AcpError::new(-32603, e))
         }
 
         "session/read_file" => {
-            let cwd = params.get("cwd").and_then(|v| v.as_str()).unwrap_or(".");
+            let cwd = dispatch::param_str(params, "cwd", ".");
             let path = params
                 .get("path")
                 .and_then(|v| v.as_str())
                 .ok_or_else(|| AcpError::new(-32602, "missing path"))?;
-            let offset = params
-                .get("offset")
-                .and_then(|v| v.as_u64())
-                .map(|n| n as usize);
-            let limit = params
-                .get("limit")
-                .and_then(|v| v.as_u64())
-                .map(|n| n as usize);
-            dispatch::read_file(cwd, path, offset, limit)
-                .map_err(|e| AcpError::new(-32603, e))
+            let offset = dispatch::param_u64(params, "offset").map(|n| n as usize);
+            let limit = dispatch::param_u64(params, "limit").map(|n| n as usize);
+            dispatch::read_file(cwd, path, offset, limit).map_err(|e| AcpError::new(-32603, e))
         }
 
         "workflow/list_runs" => {
@@ -1264,6 +1258,9 @@ pub(crate) async fn handle_request(
 /// 由 `run_acp_server` spawn 调用（可阻塞至 SHELL_COMMAND_TIMEOUT=60s），
 /// 因此**不持有 sessions 锁、不创建会话、不经 agent/LLM**。返回 `{ "text": ... }`，
 /// 由客户端渲染为 assistant 气泡。空 `cmd` 返回 `-32602`。
+///
+/// 并发受限：最多 4 个 `bash -c` 同时运行（防止 N 个 60s 命令拖垮服务器）。
+/// 断线取消由调用方（run_acp_server 的 connection_cancel）负责。
 pub(crate) async fn handle_shell_request(params: &Value) -> Result<Value, AcpError> {
     let cmd = params
         .get("cmd")
@@ -1279,6 +1276,15 @@ pub(crate) async fn handle_shell_request(params: &Value) -> Result<Value, AcpErr
         .and_then(|v| v.as_str())
         .unwrap_or(".")
         .to_string();
+
+    // 进程级信号量：限制并发 shell 执行（review：无上限时 N 个 60s bash 可并发）。
+    static SHELL_PERMIT: std::sync::OnceLock<tokio::sync::Semaphore> = std::sync::OnceLock::new();
+    let semaphore = SHELL_PERMIT.get_or_init(|| tokio::sync::Semaphore::new(4));
+    let _permit = semaphore
+        .acquire()
+        .await
+        .map_err(|_| AcpError::new(-32603, "peri/shell: semaphore closed"))?;
+
     let outcome = crate::kit::submit_consumer::run_shell_command(&cwd, &cmd).await;
     Ok(serde_json::json!({ "text": outcome.text }))
 }

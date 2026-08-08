@@ -39,7 +39,8 @@ pub(crate) struct SessionState {
     #[allow(dead_code)] // session 标识字段，保留供调试
     session_id: String,
     thread_id: String,
-    cwd: String,
+    /// 会话工作目录：workspace 切换时用于裁剪属于旧工作区的会话（web/mod.rs）。
+    pub(crate) cwd: String,
     pub(crate) history: Vec<BaseMessage>,
     cancel_token: Option<AgentCancellationToken>,
     // ── Frozen session data (populated at creation, immutable thereafter) ──
@@ -148,10 +149,17 @@ impl SessionRegistry {
 ///
 /// `session/prompt` is spawned into a background task so the loop stays
 /// responsive to `session/cancel` and other incoming messages.
+///
+/// `cancel_on_close`：连接断开收尾时是否执行全局 `cancel_all_inflight()`。
+/// 会话生命周期解耦后 registry 是进程级共享的，若被新连接（重连/接管）替换的
+/// 旧连接在收尾时无条件全局取消，会误杀新连接刚启动的在途 prompt。web 层在
+/// 新连接登记时把旧连接的开关置 false；TUI/stdio 等单连接调用方恒传 `true`
+/// （断开即取消，语义不变）。
 pub async fn run_acp_server(
     transport: Arc<dyn peri_acp::transport::AcpTransport>,
     cfg: AcpServerConfig,
     registry: SessionRegistry,
+    cancel_on_close: Arc<std::sync::atomic::AtomicBool>,
 ) {
     // sessions / prompt_locks 由调用方以进程级持有（SessionRegistry），本函数只借用：
     // 连接断开销毁的只是本 task，不销毁会话状态（Web 重连后复用同一份）。
@@ -160,6 +168,9 @@ pub async fn run_acp_server(
     // Per-session prompt serialization lock: ensures that when a prompt completes
     // (state.history updated) the next prompt for the same session sees the updated history.
     let prompt_locks = registry.prompt_locks.clone();
+    // 连接级取消令牌：断线/接管时取消本连接的 `peri/shell` 等 detached 子任务
+    // （此前仅 prompt 有 cancel token，shell 任务断线后仍跑满 60s）。
+    let connection_cancel = tokio_util::sync::CancellationToken::new();
 
     while let Some(msg) = transport.recv().await {
         match msg {
@@ -416,8 +427,16 @@ pub async fn run_acp_server(
                     // 不阻塞 ACP 循环（session/cancel 等仍可处理）、不持有 sessions 锁、
                     // 不创建会话、不经 agent/LLM。结果以同步响应返回。
                     let transport = Arc::clone(&transport);
+                    let shell_cancel = connection_cancel.clone();
                     tokio::spawn(async move {
-                        let result = requests::handle_shell_request(&params).await;
+                        // 连接断开即取消：避免断线后 shell 仍跑满 60s（孤儿任务）。
+                        // 并发的 `bash -c` 由信号量限制（防止 N 个 60s 命令拖垮服务器）。
+                        let result = tokio::select! {
+                            r = requests::handle_shell_request(&params) => r,
+                            _ = shell_cancel.cancelled() => {
+                                Err(AcpError::new(-32800, "peri/shell: connection closed"))
+                            }
+                        };
                         let _ = transport.send_response(id, result).await;
                     });
                 } else {
@@ -439,6 +458,15 @@ pub async fn run_acp_server(
                         handle_request(&method, &params, &cfg, &mut sessions, &transport).await
                     };
                     let _ = transport.send_response(id, result).await;
+                    // prompt_locks 条目随会话生命周期清理：close/delete 后移除，
+                    // 避免进程生命周期内按 session id 无限累积（review A16）。
+                    // 会话删除后不会再有新 prompt 指向该 id，移除安全。
+                    if matches!(method.as_str(), "session/close" | "session/delete") {
+                        let sid = notify::extract_session_id(&params, "");
+                        if !sid.is_empty() {
+                            prompt_locks.lock().await.remove(sid);
+                        }
+                    }
                 }
             }
             IncomingMessage::Notification { method, params } => {
@@ -453,10 +481,19 @@ pub async fn run_acp_server(
     // ── 连接断开清理：取消所有在途 prompt（协作式）。──
     // 会话状态保留供重连复用；被取消的 prompt 任务自行收尾（写回 partial
     // history、清 cancel_token、释放 transport Arc → 旧 socket 随之关闭）。
-    let count = registry.cancel_all_inflight().await;
-    if count > 0 {
-        tracing::info!(count, "ACP connection closed: cancelled in-flight prompts");
+    //
+    // 仅当本连接仍是活跃连接时执行全局取消：会话生命周期解耦后 registry 是
+    // 进程级共享的，被新连接（重连/接管）替换后，新连接可能已启动自己的在途
+    // prompt，旧连接收尾再全局取消会误杀它们。web 层在新连接登记时把旧连接
+    // 的开关置 false；单连接调用方（TUI/stdio/测试）恒为 true，语义不变。
+    if cancel_on_close.load(std::sync::atomic::Ordering::SeqCst) {
+        let count = registry.cancel_all_inflight().await;
+        if count > 0 {
+            tracing::info!(count, "ACP connection closed: cancelled in-flight prompts");
+        }
     }
+    // 连接级取消：终止本连接 spawn 的 `peri/shell` 等 detached 子任务。
+    connection_cancel.cancel();
 }
 
 /// 测试辅助：构造一个挂有 cancel_token 的 SessionState（web 接管/断线测试用）。

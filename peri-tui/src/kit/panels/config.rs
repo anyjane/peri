@@ -421,11 +421,11 @@ fn activate_row(row: usize, forward: bool) {
                 ROW_1M_CONTEXT => {
                     let alias = cfg.config.active_alias.clone();
                     let new_val = !cfg.config.effective_context_1m(&alias);
+                    // 只写 profile（Option<bool> 显式 on/off 均可覆盖顶层 legacy），
+                    // 不再写顶层 legacy 字段：避免单个档位开关连带翻转全局默认。
                     if let Some(profile) = cfg.config.profiles.get_mut(&alias) {
-                        profile.context_1m = new_val;
+                        profile.context_1m = Some(new_val);
                     }
-                    // 顶层 legacy 字段同步写回，避免旧字段吞掉关闭操作
-                    cfg.config.context_1m = Some(new_val);
                 }
                 _ => {}
             }
@@ -643,11 +643,11 @@ fn apply_toggle_row(cfg: &mut crate::config::PeriConfig, row: usize) -> Option<b
         ROW_1M_CONTEXT => {
             let alias = cfg.config.active_alias.clone();
             let new_val = !cfg.config.effective_context_1m(&alias);
+            // 只写 profile（Option<bool> 显式 on/off 均可覆盖顶层 legacy），
+            // 不再写顶层 legacy 字段：避免单个档位开关连带翻转全局默认。
             if let Some(p) = cfg.config.profiles.get_mut(&alias) {
-                p.context_1m = new_val;
+                p.context_1m = Some(new_val);
             }
-            // 顶层 legacy 字段同步写回，避免旧字段吞掉关闭操作
-            cfg.config.context_1m = Some(new_val);
             new_val
         }
         _ => return None,

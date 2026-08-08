@@ -41,6 +41,26 @@ impl FilesystemThreadStore {
         Ok(Self::new(dir))
     }
 
+    /// `list_threads*` 唯一实现：`exclude_hidden` 区分是否过滤 hidden 会话
+    /// （此前两个方法复制粘贴、仅差一行 retain）。
+    async fn list_threads_impl(&self, exclude_hidden: bool) -> Result<Vec<ThreadMeta>> {
+        let mut metas = self.read_index().await?;
+        if exclude_hidden {
+            metas.retain(|m| !m.hidden);
+        }
+        metas.sort_by_key(|b| std::cmp::Reverse(b.updated_at));
+        // 计算 content_size（从 messages.jsonl 文件大小）
+        for meta in &mut metas {
+            let msg_path = self.messages_path(&meta.id);
+            if msg_path.exists() {
+                if let Ok(file_meta) = tokio::fs::metadata(&msg_path).await {
+                    meta.content_size = file_meta.len();
+                }
+            }
+        }
+        Ok(metas)
+    }
+
     fn thread_dir(&self, id: &ThreadId) -> PathBuf {
         self.base_dir.join(id)
     }
@@ -170,35 +190,11 @@ impl ThreadStore for FilesystemThreadStore {
     }
 
     async fn list_threads(&self) -> Result<Vec<ThreadMeta>> {
-        let mut metas = self.read_index().await?;
-        // 排除 hidden 的子 agent
-        metas.retain(|m| !m.hidden);
-        metas.sort_by_key(|b| std::cmp::Reverse(b.updated_at));
-        // 计算 content_size（从 messages.jsonl 文件大小）
-        for meta in &mut metas {
-            let msg_path = self.messages_path(&meta.id);
-            if msg_path.exists() {
-                if let Ok(file_meta) = tokio::fs::metadata(&msg_path).await {
-                    meta.content_size = file_meta.len();
-                }
-            }
-        }
-        Ok(metas)
+        self.list_threads_impl(true).await
     }
 
     async fn list_threads_including_hidden(&self) -> Result<Vec<ThreadMeta>> {
-        let mut metas = self.read_index().await?;
-        metas.sort_by_key(|b| std::cmp::Reverse(b.updated_at));
-        // 计算 content_size（从 messages.jsonl 文件大小）
-        for meta in &mut metas {
-            let msg_path = self.messages_path(&meta.id);
-            if msg_path.exists() {
-                if let Ok(file_meta) = tokio::fs::metadata(&msg_path).await {
-                    meta.content_size = file_meta.len();
-                }
-            }
-        }
-        Ok(metas)
+        self.list_threads_impl(false).await
     }
 
     async fn delete_thread(&self, id: &ThreadId) -> Result<()> {
