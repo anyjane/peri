@@ -691,6 +691,9 @@
             curUser: null,         // 流式分组：当前累积中的 user 消息
             curAssistant: null,    // 流式分组：当前累积中的 assistant 消息（text + thought）
             lastAppend: null,      // 最近一次追加的元素/消息，用于判断 chunk 连续性
+            // turn 级思考锚点：live 流式思考汇聚于此（单一折叠块），跨 ReAct 迭代
+            // 聚合，与 TUI 的 turn 级 reasoning 口径一致；replay 仍逐消息渲染。
+            turnThoughtMsg: null,
             tokens: { used: 0, input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
             // 缓存命中率窗口：按请求累计 {ts, read, write}，取最近 30 分钟内最多 100 次
             // 请求的平均命中率（webui_requirement.md §3.2）
@@ -1064,6 +1067,7 @@
         function clearMessages() {
             State.messages = []; State.msgEls.clear(); State.toolCards.clear();
             State.curUser = null; State.curAssistant = null; State.lastAppend = null;
+            State.turnThoughtMsg = null;
             messagesEl.innerHTML = "";
         }
 
@@ -1184,6 +1188,8 @@
             if (role === "user") {
                 // 用户消息 = 新一轮边界：assistant 流指针重置；同 id 的 user chunk 合并
                 State.curAssistant = null;
+                // 新一轮：turn 级思考锚点重置（含 bg 回调合成用户消息的段落边界）
+                State.turnThoughtMsg = null;
                 const sameUser = State.curUser &&
                     (mid ? State.curUser.mid === mid : State.lastAppend === State.curUser);
                 if (!sameUser) {
@@ -1246,26 +1252,48 @@
                 msg.thinkingSummary.textContent = `思考 (${msg.thought.length} 字)`;
                 msg.thinkingPre.textContent = msg.thought;
             }
-            if (!msg.bubbleEl) {
-                msg.bubbleEl = document.createElement("div");
-                msg.bubbleEl.className = "bubble md";
-                msg.el.appendChild(msg.bubbleEl);
+            if (msg.text) {
+                // 有正文才创建/刷新 markdown 气泡——思考-only 消息（live 汇聚锚点、
+                // 思考后直接调用工具）不渲染空气泡，避免产生多余竖线/留白。
+                if (!msg.bubbleEl) {
+                    msg.bubbleEl = document.createElement("div");
+                    msg.bubbleEl.className = "bubble md";
+                    msg.el.appendChild(msg.bubbleEl);
+                }
+                msg.bubbleEl.innerHTML = md(msg.text);
             }
-            msg.bubbleEl.innerHTML = md(msg.text);
         }
 
-        // 思考 chunk：累积进当前 assistant 消息（思考先于正文到达）
+        // 思考 chunk：
+        // - live 流：整个 turn 的思考汇聚到单一折叠块（turnThoughtMsg 锚点），
+        //   避免每轮 ReAct 迭代各产生一个"思考 (N 字)"碎块（与 TUI 的 turn 级
+        //   reasoning 口径一致）。锚点只累积思考，不接管 curAssistant——正文与
+        //   工具照常按 messageId 分组。
+        // - replay 回放：按消息逐块渲染（每条历史消息各有一个思考块，语义精确）。
         function onThoughtChunk(u) {
             const text = (u.content && u.content.text) || "";
             const mid = chunkMid(u);
-            const same = State.curAssistant &&
-                (mid ? State.curAssistant.mid === mid : State.lastAppend === State.curAssistant);
-            if (!same) {
-                State.curAssistant = makeMessage("assistant", mid);
+            // replay 区分：session_replay.rs 在 ContentChunk._meta.periReplay 打标
+            const isReplay = !!(u._meta && u._meta.periReplay) || !!(u.meta && u.meta.periReplay);
+            if (isReplay) {
+                const same = State.curAssistant &&
+                    (mid ? State.curAssistant.mid === mid : State.lastAppend === State.curAssistant);
+                if (!same) {
+                    State.curAssistant = makeMessage("assistant", mid);
+                }
+                State.curAssistant.thought += text;
+                renderMessage(State.curAssistant);
+                State.lastAppend = State.curAssistant;
+                return;
             }
-            State.curAssistant.thought += text;
-            renderMessage(State.curAssistant);
-            State.lastAppend = State.curAssistant;
+            // live：汇聚到 turn 级思考锚点。不更新 lastAppend——锚点不参与
+            // 连续性兜底合并，保留 lastAppend 原值可让无 messageId 的正文 chunk
+            // 仍按"上次追加=当前消息"规则正确合并。
+            if (!State.turnThoughtMsg) {
+                State.turnThoughtMsg = makeMessage("assistant", null);
+            }
+            State.turnThoughtMsg.thought += text;
+            renderMessage(State.turnThoughtMsg);
         }
 
         // 工具调用
@@ -2021,6 +2049,7 @@
                 State.messages.push(optMsg);
                 State.curUser = optMsg;
                 State.curAssistant = null;
+                State.turnThoughtMsg = null;   // 新一轮：turn 级思考锚点重置
                 State.lastAppend = optMsg;
                 updateTitleFromUserMessage(optMsg);
                 scrollBottom();
@@ -2076,6 +2105,7 @@
             State.messages.push(optMsg);
             State.curUser = optMsg;
             State.curAssistant = null;
+            State.turnThoughtMsg = null;   // shell 输出自成一段，思考锚点重置
             State.lastAppend = optMsg;
             updateTitleFromUserMessage(optMsg);
             scrollBottom();
