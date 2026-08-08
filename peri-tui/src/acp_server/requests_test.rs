@@ -818,3 +818,45 @@ async fn test_handle_shell_request_reports_nonzero_exit() {
     let text = value["text"].as_str().unwrap();
     assert!(text.contains("3"), "退出码 3 应呈现在气泡文本中: {text}");
 }
+
+// ── peri/git_info：顶部信息栏 git 分支查询 ────────────────────────────────────
+
+/// 命名分支：返回分支名。
+#[tokio::test]
+async fn test_git_info_命名分支返回分支名() {
+    let tmp = tempfile::TempDir::new().unwrap();
+    let init = std::process::Command::new("git")
+        .args(["init", "-q"])
+        .current_dir(tmp.path())
+        .output()
+        .expect("git init 应可执行（测试环境需安装 git）");
+    assert!(init.status.success(), "git init 失败: {:?}", init);
+    // fresh repo 即可报告分支名（无需提交）；切到命名分支以断言具体值
+    let co = std::process::Command::new("git")
+        .args(["checkout", "-q", "-b", "feat/demo"])
+        .current_dir(tmp.path())
+        .output()
+        .unwrap();
+    assert!(co.status.success(), "git checkout -b 失败: {:?}", co);
+
+    let result = handle_git_info_request(&json!({ "cwd": tmp.path() })).await;
+    let value = result.expect("git_info 不应返回 Err");
+    assert_eq!(value["branch"], json!("feat/demo"));
+}
+
+/// 非 git 仓库目录：branch 为 null（而非 Err）。
+#[tokio::test]
+async fn test_git_info_非仓库目录返回null() {
+    let tmp = tempfile::TempDir::new().unwrap();
+    let result = handle_git_info_request(&json!({ "cwd": tmp.path() })).await;
+    let value = result.expect("非仓库目录不应返回 Err");
+    assert_eq!(value["branch"], Value::Null);
+}
+
+/// 缺省 cwd（"."）：不报错，响应结构完整。
+#[tokio::test]
+async fn test_git_info_缺省cwd返回结构() {
+    let result = handle_git_info_request(&json!({})).await;
+    let value = result.expect("缺省 cwd 不应返回 Err");
+    assert!(value.get("branch").is_some(), "响应应含 branch 字段");
+}

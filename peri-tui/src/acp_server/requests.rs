@@ -1289,6 +1289,69 @@ pub(crate) async fn handle_shell_request(params: &Value) -> Result<Value, AcpErr
     Ok(serde_json::json!({ "text": outcome.text }))
 }
 
+/// `peri/git_info`：web 客户端顶部信息栏查询当前工作区 git 分支。
+///
+/// 参数 `{ "cwd"?: string }`（默认 `"."`，语义与 `peri/shell` 一致）。
+/// 纯展示用途：非 git 仓库 / detached HEAD / git 缺失 / 超时 / 非零退出一律返回
+/// `{ "branch": null }` 而非 Err——客户端据此隐藏分支标签。与 `peri/shell` 相同：
+/// 不持有 sessions 锁、不创建会话、不经 agent/LLM。
+pub(crate) async fn handle_git_info_request(params: &Value) -> Result<Value, AcpError> {
+    let cwd = params
+        .get("cwd")
+        .and_then(|v| v.as_str())
+        .unwrap_or(".")
+        .to_string();
+    let branch = query_git_branch(&cwd).await;
+    Ok(serde_json::json!({ "branch": branch }))
+}
+
+/// 在 `cwd` 下执行 `git branch --show-current`，返回当前分支名（无则 None）。
+///
+/// 短超时（2s）轻量探测：git 缺失 / 非仓库 / detached HEAD（空输出）/ 超时 /
+/// 非零退出均返回 `None`。经 `shell_command` 统一 wrapper spawn（遵守
+/// peri-middlewares 进程 spawn TRAP），unix 下建进程组以便超时杀净。
+async fn query_git_branch(cwd: &str) -> Option<String> {
+    let mut command = peri_middlewares::process::shell_command("git branch --show-current", &[]);
+    command
+        .current_dir(cwd)
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::null())
+        .kill_on_drop(true);
+    #[cfg(unix)]
+    {
+        // 使 shell 成为进程组组长——超时 kill 时连带子进程，避免孤儿进程存活
+        command.process_group(0);
+    }
+
+    let child = command.spawn().ok()?;
+    let pid = child.id();
+    let output = match tokio::time::timeout(
+        std::time::Duration::from_secs(2),
+        child.wait_with_output(),
+    )
+    .await
+    {
+        Ok(Ok(out)) => out,
+        Ok(Err(_)) => return None,
+        Err(_) => {
+            // 超时：显式杀进程组兜底（kill_on_drop 只杀直接子进程）
+            if let Some(pid) = pid {
+                peri_middlewares::process::kill_process_group(pid, "KILL");
+            }
+            return None;
+        }
+    };
+    if !output.status.success() {
+        return None;
+    }
+    let name = String::from_utf8_lossy(&output.stdout).trim().to_string();
+    if name.is_empty() {
+        None
+    } else {
+        Some(name)
+    }
+}
+
 /// Adapts `&dyn AcpTransport` into a `ReplaySender` for the TUI path.
 struct TuiReplaySender<'a> {
     transport: &'a dyn peri_acp::transport::AcpTransport,

@@ -439,6 +439,21 @@ pub async fn run_acp_server(
                         };
                         let _ = transport.send_response(id, result).await;
                     });
+                } else if method == "peri/git_info" {
+                    // Web 客户端顶部信息栏查询当前工作区 git 分支。轻量探测（2s
+                    // 超时），spawn 执行不阻塞 ACP 循环、不持 sessions 锁、不创建
+                    // 会话、不经 agent/LLM。结果以同步响应返回。
+                    let transport = Arc::clone(&transport);
+                    let git_cancel = connection_cancel.clone();
+                    tokio::spawn(async move {
+                        let result = tokio::select! {
+                            r = requests::handle_git_info_request(&params) => r,
+                            _ = git_cancel.cancelled() => {
+                                Err(AcpError::new(-32800, "peri/git_info: connection closed"))
+                            }
+                        };
+                        let _ = transport.send_response(id, result).await;
+                    });
                 } else {
                     let result = if method == "workspace/open" {
                         // workspace/open 的 switcher 实现会调用 cancel_all_inflight()
