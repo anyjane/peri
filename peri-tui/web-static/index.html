@@ -46,6 +46,9 @@
             .btn.danger:hover { background: #5c2a2a; border-color: #8a4a4a; }
             .btn.stop { background: #5c2a2a; border-color: #8a4a4a; }
             .btn.stop:hover { background: #6d3333; }
+            /* 自动滚动开关：开启态 accent 高亮，关闭态 dim */
+            #btn-toggle-scroll.on { background: #2f4a66; border-color: #4a6a8a; color: var(--accent); }
+            #btn-toggle-scroll.off { color: var(--dim); }
             input[type="text"], select, textarea {
                 background: var(--panel2); color: var(--fg); border: 1px solid var(--border);
                 border-radius: 4px; padding: 4px 8px; font-size: 13px; outline: none;
@@ -319,6 +322,7 @@
                     <button class="btn" id="btn-rename">重命名</button>
                     <button class="btn" id="btn-export">导出</button>
                     <button class="btn danger" id="btn-delete">删除</button>
+                    <button class="btn" id="btn-toggle-scroll" title="自动滚动到底部：开/关"></button>
                     <button class="btn" id="btn-toggle-right" title="折叠/展开右栏">»</button>
                 </div>
                 <div id="cwd-bar" title="当前工作区">
@@ -337,7 +341,7 @@
                     <div id="completion-popup"></div>
                     <div id="input-queue"></div>
                     <div id="input-row">
-                        <textarea id="prompt-input" placeholder="输入消息…（Shift+Enter 换行，Enter 发送）"></textarea>
+                        <textarea id="prompt-input" placeholder="输入消息…（Shift+Enter / Alt+Enter 换行，Enter 发送）"></textarea>
                         <button class="btn primary" id="btn-send">发送</button>
                     </div>
                     <div id="input-meta">
@@ -799,6 +803,10 @@
             autoExpandThinking: localStorage.getItem("peri.autoExpandThinking") !== "0",
             // 会话侧栏：是否显示已隐藏的会话（localStorage 持久化）
             showHidden: localStorage.getItem("peri.showHidden") === "1",
+            // 自动滚动主开关（localStorage 持久化，默认开启）：关闭后完全手动滚动
+            autoScroll: localStorage.getItem("peri.autoScroll") !== "0",
+            // 自动滚动「吸附底部」：用户向上滚动查看历史时自动暂停，回到底部自动恢复
+            stickToBottom: true,
             // session/load 防重复：同会话在途加载时忽略冗余点击（双击只加载一次）
             loadingSessionId: null,
             // 请求标题栏：当前标题关联的用户消息
@@ -813,6 +821,20 @@
             prompting: false,           // 当前是否有一条 prompt 在途
             inputQueue: [],             // 排队待发送的输入（按入队顺序）
             cancelRequested: false,     // 已发送 session/cancel（Esc / Ctrl+C / 停止按钮），幂等防重发
+            // 输入历史：↑/↓ 浏览（localStorage 持久化，对齐 TUI input_history 语义）
+            inputHistory: (() => {
+                try {
+                    const v = JSON.parse(localStorage.getItem("peri.inputHistory") || "[]");
+                    return Array.isArray(v) ? v : [];
+                } catch { return []; }
+            })(),
+            historyIndex: null,         // 历史浏览位置（null=未浏览，编辑新文本状态）
+            historyDraft: "",           // 首次 ↑ 时保存的草稿，↓ 回到最新时恢复
+            // Ctrl+C 零产出回滚（对齐 TUI TurnInterrupted）：恢复上次输入到输入框
+            lastPrompt: null,           // 最近一次已提交的 prompt 文本（!cmd shell 不入）
+            turnBaseLen: 0,             // 提交时 State.messages 长度快照（回滚移除范围）
+            turnProducedOutput: false,  // 本轮是否已产出 AI 输出（text/thought chunk）
+            rollbackDone: false,        // 已回滚：忽略取消后迟到的 chunk
             // 多客户端占用：服务端单连接槽位被其他 Web 客户端持有时的接管流程
             occupied: false,            // 连接被其他客户端占用（占用方离开、重连成功后复位）
             takeoverRequested: false,   // 用户已确认强制接管：下次重连携带 ?takeover=1
@@ -1200,6 +1222,8 @@
         function clearMessages() {
             State.messages = []; State.msgEls.clear();
             State.curUser = null; State.curAssistant = null; State.lastAppend = null;
+            // 切换会话：自动滚动重新吸附底部（历史 replay 从最新位置开始跟随）
+            State.stickToBottom = true;
             messagesEl.innerHTML = "";
         }
 
@@ -1335,10 +1359,13 @@
             }
             const sameAssistant = State.curAssistant &&
                 (mid ? State.curAssistant.mid === mid : State.lastAppend === State.curAssistant);
+            // 零产出回滚后迟到 chunk 一律忽略（防止取消后的尾部文本重建被回滚的消息）
+            if (State.rollbackDone) return;
             if (!sameAssistant) {
                 State.curAssistant = makeMessage("assistant", mid);
             }
             State.curAssistant.text += text;
+            State.turnProducedOutput = true;
             renderMessage(State.curAssistant);
             State.lastAppend = State.curAssistant;
             scrollBottom();
@@ -1422,10 +1449,13 @@
             // 同一消息；messageId 变化（新 LLM request）或工具调用后另起新消息。
             const same = State.curAssistant &&
                 (mid ? State.curAssistant.mid === mid : State.lastAppend === State.curAssistant);
+            // 零产出回滚后迟到 chunk 一律忽略
+            if (State.rollbackDone) return;
             if (!same) {
                 State.curAssistant = makeMessage("assistant", mid);
             }
             State.curAssistant.thought += text;
+            State.turnProducedOutput = true;
             renderMessage(State.curAssistant);
             State.lastAppend = State.curAssistant;
             scrollBottom();
@@ -1496,8 +1526,20 @@
         }
 
         function scrollBottom() {
+            // 主开关关闭（完全手动）或用户已上滚暂停（stickToBottom=false）时不强制滚动
+            if (!State.autoScroll || !State.stickToBottom) return;
             messagesEl.scrollTop = messagesEl.scrollHeight;
         }
+
+        // 距底部 ≤ 40px 视为在底部；用户滚回底部即恢复自动跟随
+        function isNearBottom() {
+            return messagesEl.scrollHeight - messagesEl.scrollTop - messagesEl.clientHeight <= 40;
+        }
+        // 用户手动滚动时更新吸附状态：上滚离开底部 → 自动暂停；回到底部 → 自动恢复
+        messagesEl.addEventListener("scroll", () => {
+            if (!State.autoScroll) return;
+            State.stickToBottom = isNearBottom();
+        });
 
         // ═══════════════ 文件树 + 编辑器 ═══════════════
         const treeEl = $("file-tree");
@@ -2201,6 +2243,23 @@
                 if (State.prompting) sendCancel();
                 else sendPrompt();
             };
+            // 自动滚动开关：切换主开关并持久化；重新开启时立即滚到最新输出
+            const btnScroll = $("btn-toggle-scroll");
+            function renderScrollToggle() {
+                btnScroll.classList.toggle("on", State.autoScroll);
+                btnScroll.classList.toggle("off", !State.autoScroll);
+                btnScroll.textContent = State.autoScroll ? "自动滚动:开" : "自动滚动:关";
+                btnScroll.title = State.autoScroll
+                    ? "自动滚动已开启：向上滚动可暂停，点击关闭"
+                    : "自动滚动已关闭：点击开启";
+            }
+            renderScrollToggle();
+            btnScroll.onclick = () => {
+                State.autoScroll = !State.autoScroll;
+                localStorage.setItem("peri.autoScroll", State.autoScroll ? "1" : "0");
+                if (State.autoScroll) { State.stickToBottom = true; scrollBottom(); }
+                renderScrollToggle();
+            };
             $("prompt-input").addEventListener("keydown", (e) => {
                 if (State.completion) {
                     const c = State.completion;
@@ -2217,7 +2276,7 @@
                         return;
                     }
                     if (e.key === "Tab") { e.preventDefault(); acceptCompletion(c.index); return; }
-                    if (e.key === "Enter" && !e.shiftKey) { e.preventDefault(); acceptCompletion(c.index); return; }
+                    if (e.key === "Enter" && !e.shiftKey && !e.altKey) { e.preventDefault(); acceptCompletion(c.index); return; }
                     if (e.key === "Escape") {
                         e.preventDefault();
                         e.stopPropagation(); // 只关闭补全，避免触发文档级 Esc 停止逻辑
@@ -2225,7 +2284,20 @@
                         return;
                     }
                 }
-                if (e.key === "Enter" && !e.shiftKey) { e.preventDefault(); sendPrompt(); }
+                // 输入历史导航（补全弹窗激活时 ↑/↓ 已被上方拦截）：
+                // 光标在首行（↑）/末行（↓）才翻历史，否则保留默认光标移动——对齐 TUI cursor_visual_up/down
+                if (e.key === "ArrowUp") {
+                    const input = $("prompt-input");
+                    if (caretOnFirstLine(input)) { e.preventDefault(); historyUp(input); }
+                    return;
+                }
+                if (e.key === "ArrowDown") {
+                    const input = $("prompt-input");
+                    if (caretOnLastLine(input)) { e.preventDefault(); historyDown(input); }
+                    return;
+                }
+                // Enter 发送；Shift+Enter / Alt+Enter 均插入换行
+                if (e.key === "Enter" && !e.shiftKey && !e.altKey) { e.preventDefault(); sendPrompt(); }
             });
             // 文档级 Esc / Ctrl+C：与 TUI 一致的中断语义。
             // Esc = 停止当前任务（先关闭补全弹窗）；空闲时 Esc 取消输入焦点。
@@ -2252,6 +2324,8 @@
             // 输入变化 → 重算补全（? 模糊 / @ 路径 / 行首 / 命令）
             $("prompt-input").addEventListener("input", () => {
                 const input = $("prompt-input");
+                // 用户输入新字符即退出历史浏览模式（对齐 TUI exit_history_mode_if_active）
+                State.historyIndex = null;
                 updateCompletion(input.value, input.selectionStart ?? input.value.length);
             });
             // 点击弹层外任意处关闭补全
@@ -2336,7 +2410,7 @@
                 btn.textContent = "发送";
                 btn.classList.remove("stop");
                 btn.title = "发送消息";
-                input.placeholder = "输入消息…（Shift+Enter 换行，Enter 发送）";
+                input.placeholder = "输入消息…（Shift+Enter / Alt+Enter 换行，Enter 发送）";
             }
         }
 
@@ -2348,7 +2422,29 @@
             if (State.currentId) {
                 Acp.sendJson({ method: "session/cancel", params: { sessionId: State.currentId } });
             }
+            // TUI TurnInterrupted 语义：零 AI 产出时中断 → 回滚乐观用户气泡 + 恢复上次输入
+            if (!State.turnProducedOutput && State.lastPrompt) {
+                restoreLastPrompt();
+            }
             toast("已请求停止…");
+        }
+
+        // 零产出回滚（对齐 TUI handle_turn_interrupted）：
+        // 移除本次提交后新增的消息（乐观用户气泡 + 可能的服务端 echo），
+        // 恢复上次输入到输入框（无条件覆盖，TUI 一致），清空排队输入。
+        function restoreLastPrompt() {
+            State.rollbackDone = true;
+            const removed = State.messages.splice(State.turnBaseLen);
+            removed.forEach((m) => { if (m.el) m.el.remove(); });
+            State.curUser = null; State.curAssistant = null; State.lastAppend = null;
+            const input = $("prompt-input");
+            input.value = State.lastPrompt || "";
+            input.focus();
+            State.inputQueue = [];
+            renderInputQueue();
+            setRequestTitle(null, null);
+            State.lastPrompt = null;
+            State.turnProducedOutput = false;
         }
 
         function sendPrompt() {
@@ -2356,6 +2452,7 @@
             const text = input.value.trim();
             if (!text) return;
             closeCompletion();
+            pushInputHistory(text);
             input.value = "";
             if (State.prompting) {
                 // Agent 忙：入队等待，空闲后按序发送（参照 TUI loading 时缓冲输入）
@@ -2364,6 +2461,62 @@
                 return;
             }
             submitPrompt(text);
+        }
+
+        // ── 输入历史（对齐 TUI input_history.rs）──
+        // 提交后入栈：空白不入、与栈顶相同去重、上限 100 条、localStorage 持久化。
+        const INPUT_HISTORY_MAX = 100;
+        function pushInputHistory(text) {
+            const trimmed = String(text || "").trim();
+            if (!trimmed) return;
+            const h = State.inputHistory;
+            if (h.length && h[h.length - 1] === trimmed) return; // 与栈顶相同则跳过
+            h.push(trimmed);
+            while (h.length > INPUT_HISTORY_MAX) h.shift();
+            State.historyIndex = null; // 入栈后回到"编辑新文本"状态
+            try { localStorage.setItem("peri.inputHistory", JSON.stringify(h)); }
+            catch { /* 存储满/禁用时忽略 */ }
+        }
+
+        // 光标是否位于首行（↑ 翻历史的前置条件，与 TUI cursor_visual_up 语义一致）
+        function caretOnFirstLine(input) {
+            const nl = input.value.indexOf("\n");
+            return nl === -1 || input.selectionStart <= nl;
+        }
+        // 光标是否位于末行（↓ 翻历史的前置条件）
+        function caretOnLastLine(input) {
+            const nl = input.value.lastIndexOf("\n");
+            return nl === -1 || input.selectionStart > nl;
+        }
+
+        // 上翻历史：首次进入保存当前草稿（historyDraft），最旧处保持不动
+        function historyUp(input) {
+            const h = State.inputHistory;
+            if (!h.length) return;
+            if (State.historyIndex === null) {
+                State.historyDraft = input.value;
+                State.historyIndex = h.length - 1;
+            } else if (State.historyIndex > 0) {
+                State.historyIndex -= 1;
+            }
+            input.value = h[State.historyIndex];
+            input.setSelectionRange(input.value.length, input.value.length);
+            updateCompletion(input.value, input.value.length);
+        }
+
+        // 下翻历史：超过最新位置回到编辑态并恢复草稿
+        function historyDown(input) {
+            const h = State.inputHistory;
+            if (State.historyIndex === null) return;
+            State.historyIndex += 1;
+            if (State.historyIndex >= h.length) {
+                State.historyIndex = null;
+                input.value = State.historyDraft;
+            } else {
+                input.value = h[State.historyIndex];
+            }
+            input.setSelectionRange(input.value.length, input.value.length);
+            updateCompletion(input.value, input.value.length);
         }
 
         // 渲染排队列表（隐藏 / 标签 + 可移除的条目 + 清空）
@@ -2393,6 +2546,10 @@
             if (bang) { await submitShellCommand(bang[1]); return; }
             State.prompting = true;
             State.cancelRequested = false;
+            // Ctrl+C 零产出回滚标记（对齐 TUI TurnInterrupted）：记录恢复用快照
+            State.lastPrompt = text;
+            State.turnProducedOutput = false;
+            State.rollbackDone = false;
             renderPromptState();
             renderInputQueue();
             if (!State.currentId) {
@@ -2410,11 +2567,15 @@
                 const optMsg = {
                     kind: "user", mid: null, text, el,
                 };
+                // 回滚快照：在乐观消息入栈前记录（newSession 的 clearMessages 已清空消息流）
+                State.turnBaseLen = State.messages.length;
                 State.messages.push(optMsg);
                 State.curUser = optMsg;
                 State.curAssistant = null;
                 State.lastAppend = optMsg;
                 updateTitleFromUserMessage(optMsg);
+                // 用户发送新消息 = 明确意图跟随输出：恢复吸附并滚动到底
+                State.stickToBottom = true;
                 scrollBottom();
                 let cancelled = false;
                 try {
@@ -2470,6 +2631,8 @@
             State.curAssistant = null;
             State.lastAppend = optMsg;
             updateTitleFromUserMessage(optMsg);
+            // 用户发送 shell 命令 = 明确意图跟随输出：恢复吸附并滚动到底
+            State.stickToBottom = true;
             scrollBottom();
             // assistant 气泡：先占位，RPC 返回后填充输出
             const asst = makeMessage("assistant", null);
