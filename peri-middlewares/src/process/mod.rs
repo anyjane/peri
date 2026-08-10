@@ -85,12 +85,12 @@ fn escape_powershell_arg(arg: &str) -> String {
 ///
 /// Semantics mirror `bash -c`/`cmd /C`: `command` is parsed by the shell as a
 /// script (so users may use pipes, `;`, redirections, variables, etc.). `args`
-/// are treated as literal parameter values and are **always** single-quoted on
-/// both platforms — Windows escapes as PowerShell single-quoted strings
-/// (preventing `$`, `` ` ``, `(`, `)`, `{`, `}`, `;`, `|`, `&`, `@`, `#`),
-/// Unix wraps every arg in bash single quotes (escaping embedded `'` as
-/// `'\''`; this also preserves empty-string args as `''`). No metacharacter
-/// survives into the shell string unquoted.
+/// are treated as literal parameter values; on Windows 它们仅在含需要转义的
+/// 字符时被单引号包围（PowerShell 单引号字面量，双写 `'` 转义内部引号），
+/// 防止 `$`、`` ` ``、`(`, `)`, `{`, `}`, `;`, `|`, `&`, `@`, `#` 等元字符
+/// 被解析为代码——与 `escape_powershell_arg` 的实际条件逻辑一致；Unix 则给
+/// 每个参数包 bash 单引号（内嵌 `'` 转义为 `'\''`；空串参数保留为 `''`）。
+/// No metacharacter survives into the shell string unquoted.
 ///
 /// `command` is intentionally NOT escaped on Windows — wrapping it in single
 /// quotes would turn it into a PowerShell string literal, which `-Command`
