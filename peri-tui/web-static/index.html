@@ -1721,6 +1721,56 @@
             }
         }
 
+        // hunk 级操作：组装单 hunk patch（文件头 + 该块原文），调 peri/git_patch。
+        // 成功后刷新清单并按 afterGitOp 决定重载 diff / 切模式 / 回清单。
+        let patching = false;
+        async function applyHunk(action, i) {
+            if (patching) return;
+            const h = State.diffHunks[i];
+            if (!h) return;
+            if (action === "discard") {
+                const ok = await confirmBox("丢弃此块的修改？此操作不可恢复。");
+                if (!ok) return;
+            }
+            patching = true;
+            try {
+                const cwd = (State.currentCwd && State.currentCwd !== ".") ? State.currentCwd : ".";
+                const patch = (State.diffHeader || []).join("\n") + "\n" +
+                    h.header + "\n" + h.lines.join("\n");
+                await Acp.rpc("peri/git_patch", { cwd, action, path: State.diffPath, patch }, "git_patch");
+                await refreshChanges();
+                await afterGitOp();
+            } catch (e) {
+                const msg = ((e && e.message) || "操作失败").replace(/^peri\/git_patch:\s*/, "");
+                toast(`操作失败: ${msg}`);
+            } finally {
+                patching = false;
+            }
+        }
+
+        // git 写操作成功后：按最新清单决定 diff 视图去向。
+        // 文件已无变更 → 回清单；当前模式已空 → 切另一模式；否则原模式重载。
+        async function afterGitOp() {
+            const c = State.changes.find((x) => x.path === State.diffPath);
+            if (!c) { showChangesList(); return; }
+            const hasStaged = c.x !== " " && c.x !== "?";
+            const hasWorktree = c.y !== " " && c.y !== "?";
+            if (State.diffStaged && !hasStaged && hasWorktree) {
+                State.diffStaged = false;            // 暂存区已空 → 切工作区
+            } else if (!State.diffStaged && !hasWorktree && hasStaged) {
+                State.diffStaged = true;             // 工作区已空 → 切暂存区
+            } else if (!hasStaged && !hasWorktree) {
+                showChangesList();
+                return;
+            }
+            State.diffUntracked = c.x === "?" || c.y === "?";
+            State.diffHasStaged = hasStaged;
+            State.diffHasWorktree = hasWorktree;
+            renderDiffMode();
+            renderDiffActs();
+            loadDiff();
+        }
+
         // 无已暂存内容时禁用提交按钮（git commit 无可提交即失败）
         function updateCommitBtn() {
             const hasStaged = State.changes.some((c) => c.x !== " " && c.x !== "?");
@@ -2259,6 +2309,12 @@
             // 变更面板：刷新清单 / 返回清单（diff 视图 → 变更列表）
             $("btn-refresh-changes").onclick = () => { refreshChanges(); };
             $("btn-close-diff").onclick = showChangesList;
+            // hunk 操作按钮：diff 内容区事件委托（按钮由 renderDiff 生成）
+            $("diff-content").onclick = (ev) => {
+                const btn = ev.target.closest("button[data-hunk-act]");
+                if (!btn) return;
+                applyHunk(btn.dataset.hunkAct, parseInt(btn.dataset.i, 10));
+            };
             // 提交已暂存更改：按钮点击或输入框 Enter
             $("btn-commit").onclick = commitChanges;
             $("commit-msg").addEventListener("keydown", (e) => {
