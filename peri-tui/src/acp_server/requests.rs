@@ -1593,9 +1593,10 @@ pub(crate) async fn handle_git_stage_request(params: &Value) -> Result<Value, Ac
 /// `peri/git_patch`：web 客户端"变更"面板对单文件执行 hunk 级操作。
 ///
 /// 参数 `{ "cwd"?: string, "action": "stage" | "unstage" | "discard",
-/// "path": string, "patch": string }`（cwd 默认 `"."`，path 仅用于错误消息，
-/// 实际内容由 patch 驱动）。`patch` 为前端从 `peri/git_diff` 输出逐字截取的
-/// 单 hunk patch（文件头 + 一个 `@@` 块）。
+/// "path": string, "patch": string }`（cwd 默认 `"."`）。`path` 用于参数校验
+/// （非空）与调用方上下文标识（diff 视图定位等），实际应用内容由 `patch` 驱动。
+/// `patch` 为前端从 `peri/git_diff` 输出逐字截取的单 hunk patch（文件头 + 一个
+/// `@@` 块）。
 /// - `stage`：`git apply --cached --recount --whitespace=nowarn` —— 工作区 hunk 加入暂存区
 /// - `unstage`：`git apply --cached --reverse --recount --whitespace=nowarn` ——
 ///   暂存 hunk 退回工作区（修改保留）

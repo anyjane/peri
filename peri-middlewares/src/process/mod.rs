@@ -85,9 +85,12 @@ fn escape_powershell_arg(arg: &str) -> String {
 ///
 /// Semantics mirror `bash -c`/`cmd /C`: `command` is parsed by the shell as a
 /// script (so users may use pipes, `;`, redirections, variables, etc.). `args`
-/// are treated as literal parameter values and are escaped as PowerShell
-/// single-quoted strings to prevent metacharacters (`$`, `` ` ``, `(`, `)`,
-/// `{`, `}`, `;`, `|`, `&`, `@`, `#`) from being interpreted as code.
+/// are treated as literal parameter values and are **always** single-quoted on
+/// both platforms — Windows escapes as PowerShell single-quoted strings
+/// (preventing `$`, `` ` ``, `(`, `)`, `{`, `}`, `;`, `|`, `&`, `@`, `#`),
+/// Unix wraps every arg in bash single quotes (escaping embedded `'` as
+/// `'\''`; this also preserves empty-string args as `''`). No metacharacter
+/// survives into the shell string unquoted.
 ///
 /// `command` is intentionally NOT escaped on Windows — wrapping it in single
 /// quotes would turn it into a PowerShell string literal, which `-Command`
@@ -121,11 +124,12 @@ pub fn shell_command(command: &str, args: &[&str]) -> tokio::process::Command {
     } else {
         let mut parts = vec![command.to_string()];
         for arg in args {
-            if arg.contains(' ') || arg.contains('"') || arg.contains('\'') || arg.contains('\\') {
-                parts.push(format!("'{}'", arg.replace('\'', "'\\''")));
-            } else {
-                parts.push(arg.to_string());
-            }
+            // 无条件单引号包裹：即使 arg 不含空格/引号/反斜杠，`*` `;` `$` 反引号
+            // `?` `[` `(` 等 shell 元字符也会被 bash -c 解释——例如文件名为 `*` 的
+            // discard 会拼出 `git checkout -- *` 触发 glob 展开，误伤全部工作区改动。
+            // 单引号内除 `'`（转义为 `'\''`）外一切字符按字面传递；空字符串也须
+            // 保留为 `''`（否则拼入命令字符串后参数会消失）。
+            parts.push(format!("'{}'", arg.replace('\'', "'\\''")));
         }
         let shell_cmd = parts.join(" ");
         let mut cmd = tokio::process::Command::new("bash");

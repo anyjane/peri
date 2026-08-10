@@ -1219,6 +1219,35 @@ async fn test_git_stage_丢弃未跟踪路径报错() {
     .await
     .unwrap_err();
     assert!(err.message.contains("peri/git_stage"), "应带前缀: {:?}", err);
+    // 必须携带 git stderr 本体：git checkout 对未跟踪路径报 pathspec 不匹配
+    // （"error: pathspec 'u.txt' did not match any file(s) known to git"），
+    // 仅断言前缀不足以区分"参数校验错误"与"真实的 git 失败"。
+    assert!(
+        err.message.contains("pathspec"),
+        "应携带 git pathspec 报错: {:?}",
+        err
+    );
+}
+
+/// 已跟踪且无修改的文件 discard：git checkout -- 静默成功（no-op），
+/// 返回 ok 且状态保持 clean（不误报错误、不改变清单）。
+#[tokio::test]
+async fn test_git_stage_无修改文件丢弃为静默noop() {
+    let tmp = git_repo();
+    std::fs::write(tmp.path().join("a.txt"), "one\n").unwrap();
+    git_commit_all(&tmp, "init");
+
+    let value = handle_git_stage_request(&json!({
+        "cwd": tmp.path(), "action": "discard", "path": "a.txt"
+    }))
+    .await
+    .unwrap();
+    assert_eq!(value["ok"], json!(true));
+
+    let content = std::fs::read_to_string(tmp.path().join("a.txt")).unwrap();
+    assert_eq!(content, "one\n", "文件内容不应改变");
+    let status = handle_git_status_request(&json!({ "cwd": tmp.path() })).await.unwrap();
+    assert_eq!(status["changes"], json!([]), "清单应保持 clean");
 }
 
 // ── peri/git_patch：hunk 级 stage/unstage/discard ───────────────────────────
@@ -1416,6 +1445,103 @@ async fn test_git_patch_不匹配patch返回错误() {
     .await
     .unwrap_err();
     assert!(err.message.contains("peri/git_patch"), "应带前缀: {:?}", err);
+}
+
+/// 末行无换行的 patch 往返（I3）：前端 splitDiff 重组会丢失末尾换行，后端
+/// `patch.push('\n')` 归一化补回——这是后端唯一偏离字面 spec 的处理。验证：
+/// 末行无换行的修改经 stage（git apply --cached）后 porcelain 为 MM（无换行
+/// hunk 已暂存、另一 hunk 留工作区），`git diff --cached` 含 `\ No newline at
+/// end of file` 标记行，反向 unstage round-trip 后工作区内容与写入内容字节一致
+/// （标记行往返不损坏内容）。
+#[tokio::test]
+async fn test_git_patch_末行无换行往返字节一致() {
+    let tmp = git_repo();
+    let mut orig = String::new();
+    for i in 1..=19 {
+        orig.push_str(&format!("line{i}\n"));
+    }
+    orig.push_str("last-no-nl"); // 末行无换行（std::fs::write 原样写）
+    std::fs::write(tmp.path().join("a.txt"), &orig).unwrap();
+    git_commit_all(&tmp, "init");
+
+    // 同时改第 10 行（带换行）与末行（无换行）→ git diff 两块 hunk
+    let mut modified = String::new();
+    for i in 1..=19 {
+        if i == 10 {
+            modified.push_str("TEN-CHANGED\n");
+        } else {
+            modified.push_str(&format!("line{i}\n"));
+        }
+    }
+    modified.push_str("LAST-NO-NL"); // 末行也无换行
+    std::fs::write(tmp.path().join("a.txt"), &modified).unwrap();
+
+    let diff = git_diff_text(&tmp, &["diff", "--", "a.txt"]);
+    assert!(
+        diff.contains("\\ No newline at end of file"),
+        "diff 应含无换行标记: {diff}"
+    );
+    let patches = split_diff_hunks(&diff);
+    assert_eq!(patches.len(), 2, "应有两块 hunk: {diff}");
+    // 文件顺序：第 10 行 hunk 在前、末行无换行 hunk 在后
+    assert!(
+        patches[1].contains("LAST-NO-NL"),
+        "末行 hunk 应含无换行变更: {}",
+        patches[1]
+    );
+
+    let value = handle_git_patch_request(&json!({
+        "cwd": tmp.path(), "action": "stage", "path": "a.txt", "patch": patches[1]
+    }))
+    .await
+    .unwrap();
+    assert_eq!(value["ok"], json!(true));
+
+    // porcelain MM：末行 hunk 已暂存、第 10 行 hunk 留工作区
+    let status = handle_git_status_request(&json!({ "cwd": tmp.path() })).await.unwrap();
+    let changes = status["changes"].as_array().unwrap();
+    assert_eq!(changes[0]["x"], json!("M"), "末行 hunk 应已暂存");
+    assert_eq!(changes[0]["y"], json!("M"), "第 10 行 hunk 应留工作区");
+
+    // 暂存区含末行变更与无换行标记；工作区 diff 不再含末行变更
+    let staged = git_diff_text(&tmp, &["diff", "--cached", "--", "a.txt"]);
+    assert!(staged.contains("+LAST-NO-NL"), "暂存区应含末行变更: {staged}");
+    assert!(staged.contains("-last-no-nl"), "暂存区应含末行删除: {staged}");
+    assert!(
+        staged.contains("\\ No newline at end of file"),
+        "无换行标记应进入暂存区 diff: {staged}"
+    );
+    let work = git_diff_text(&tmp, &["diff", "--", "a.txt"]);
+    assert!(work.contains("+TEN-CHANGED"), "工作区应含第 10 行变更: {work}");
+    assert!(!work.contains("LAST-NO-NL"), "工作区 diff 不应再含末行变更: {work}");
+
+    // 反向 round-trip：把 `git diff --cached`（末行 hunk，含标记行）unstage 回去
+    let cached_diff = git_diff_text(&tmp, &["diff", "--cached", "--", "a.txt"]);
+    let cached_patches = split_diff_hunks(&cached_diff);
+    assert_eq!(cached_patches.len(), 1, "暂存区应只有末行一块: {cached_diff}");
+    let value = handle_git_patch_request(&json!({
+        "cwd": tmp.path(), "action": "unstage", "path": "a.txt", "patch": cached_patches[0]
+    }))
+    .await
+    .unwrap();
+    assert_eq!(value["ok"], json!(true));
+
+    // 暂存区已空、工作区内容与写入内容字节一致（标记行往返无损）
+    let staged = git_diff_text(&tmp, &["diff", "--cached", "--", "a.txt"]);
+    assert_eq!(staged, "", "unstage 后暂存区应为空");
+    let content = std::fs::read(tmp.path().join("a.txt")).unwrap();
+    assert_eq!(
+        content,
+        modified.as_bytes(),
+        "round-trip 后工作区内容应字节一致（含末行无换行）"
+    );
+    // 末行变更回工作区且标记行重新出现在 diff 中
+    let work = git_diff_text(&tmp, &["diff", "--", "a.txt"]);
+    assert!(work.contains("+LAST-NO-NL"), "末行变更应回工作区: {work}");
+    assert!(
+        work.contains("\\ No newline at end of file"),
+        "无换行标记应重新出现在工作区 diff: {work}"
+    );
 }
 
 // ── peri/git_commit：提交已暂存更改 ─────────────────────────────────────────

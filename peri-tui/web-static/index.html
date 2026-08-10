@@ -1717,14 +1717,20 @@
                 const ok = await confirmBox(`丢弃文件 ${path} 的全部工作区修改？此操作不可恢复。`);
                 if (!ok) return;
             }
-            const cwd = (State.currentCwd && State.currentCwd !== ".") ? State.currentCwd : ".";
+            // 与 applyHunk 共享 patching 锁：文件级与 hunk 级 git 写操作互斥，
+            // 避免同一文件上并发 git 进程互相踩踏（如 discard 与 apply 交错，
+            // 后者可能在 checkout 回滚后把已丢 hunk 重新应用回去）。
+            patching = true;
             try {
+                const cwd = (State.currentCwd && State.currentCwd !== ".") ? State.currentCwd : ".";
                 await Acp.rpc("peri/git_stage", { cwd, action, path }, "git_stage");
                 await refreshChanges();
                 if (State.diffOpen && State.diffPath === path) await afterGitOp();
             } catch (e) {
                 const msg = ((e && e.message) || "请检查 git 状态").replace(/^peri\/git_stage:\s*/, "");
                 toast(`操作失败: ${msg}`);
+            } finally {
+                patching = false;
             }
         }
 
