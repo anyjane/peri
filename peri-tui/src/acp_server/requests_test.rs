@@ -1162,6 +1162,65 @@ async fn test_git_status_含空格路径去引号并可暂存() {
     assert_eq!(changes[0]["y"], json!(" "));
 }
 
+/// 丢弃工作区修改：工作区恢复 HEAD，清单清空。
+#[tokio::test]
+async fn test_git_stage_丢弃工作区修改() {
+    let tmp = git_repo();
+    std::fs::write(tmp.path().join("a.txt"), "one\n").unwrap();
+    git_commit_all(&tmp, "init");
+    std::fs::write(tmp.path().join("a.txt"), "TWO\n").unwrap();
+
+    let value = handle_git_stage_request(&json!({
+        "cwd": tmp.path(), "action": "discard", "path": "a.txt"
+    }))
+    .await
+    .unwrap();
+    assert_eq!(value["ok"], json!(true));
+
+    let content = std::fs::read_to_string(tmp.path().join("a.txt")).unwrap();
+    assert_eq!(content, "one\n", "工作区应恢复 HEAD 内容");
+    let status = handle_git_status_request(&json!({ "cwd": tmp.path() })).await.unwrap();
+    assert_eq!(status["changes"], json!([]), "丢弃后应无变更");
+}
+
+/// 丢弃双状态文件：仅清工作区部分，暂存内容保留（checkout -- 从 index 恢复）。
+#[tokio::test]
+async fn test_git_stage_丢弃双状态仅清工作区() {
+    let tmp = git_repo();
+    std::fs::write(tmp.path().join("a.txt"), "one\n").unwrap();
+    git_commit_all(&tmp, "init");
+    std::fs::write(tmp.path().join("a.txt"), "TWO\n").unwrap();
+    git_run(&tmp, &["add", "a.txt"]);
+    std::fs::write(tmp.path().join("a.txt"), "THREE\n").unwrap();
+
+    handle_git_stage_request(&json!({
+        "cwd": tmp.path(), "action": "discard", "path": "a.txt"
+    }))
+    .await
+    .unwrap();
+
+    let content = std::fs::read_to_string(tmp.path().join("a.txt")).unwrap();
+    assert_eq!(content, "TWO\n", "工作区应恢复到 index（暂存）内容");
+    let status = handle_git_status_request(&json!({ "cwd": tmp.path() })).await.unwrap();
+    let changes = status["changes"].as_array().unwrap();
+    assert_eq!(changes[0]["x"], json!("M"));
+    assert_eq!(changes[0]["y"], json!(" "));
+}
+
+/// 未跟踪路径 discard：pathspec 不匹配 → Err 携带 git stderr。
+#[tokio::test]
+async fn test_git_stage_丢弃未跟踪路径报错() {
+    let tmp = git_repo();
+    std::fs::write(tmp.path().join("u.txt"), "x\n").unwrap();
+
+    let err = handle_git_stage_request(&json!({
+        "cwd": tmp.path(), "action": "discard", "path": "u.txt"
+    }))
+    .await
+    .unwrap_err();
+    assert!(err.message.contains("peri/git_stage"), "应带前缀: {:?}", err);
+}
+
 // ── peri/git_commit：提交已暂存更改 ─────────────────────────────────────────
 
 /// 暂存后提交：返回 ok 与分支+哈希输出，变更清单随之清空。

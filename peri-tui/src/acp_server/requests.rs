@@ -1498,16 +1498,18 @@ fn push_utf8(out: &mut Vec<u8>, ch: char) {
     out.extend_from_slice(ch.encode_utf8(&mut buf).as_bytes());
 }
 
-/// `peri/git_stage`：web 客户端"变更"面板把文件加入暂存区或取消暂存。
+/// `peri/git_stage`：web 客户端"变更"面板对单个文件执行整文件级 git 写操作。
 ///
-/// 参数 `{ "cwd"?: string, "action": "add" | "unstage", "path": string }`
+/// 参数 `{ "cwd"?: string, "action": "add" | "unstage" | "discard", "path": string }`
 /// （cwd 默认 `"."`，path 相对 cwd 解析，语义与 `peri/git_diff` 一致）。
 /// - `add`：`git add -- <path>`——工作区变更/未跟踪文件加入暂存区
 /// - `unstage`：`git reset -- <path>`——暂存变更退回工作区（暂存的新文件退回
 ///   未跟踪）。不依赖 HEAD 存在：无提交的空仓库同样适用（`git restore
 ///   --staged` 在无 HEAD 时报 "could not resolve HEAD"，故用 reset）。
+/// - `discard`：`git checkout -- <path>`——工作区恢复到 index 内容（` M` 恢复
+///   HEAD、`M M` 仅清工作区部分、暂存内容保留）。破坏性操作，客户端须二次确认。
 ///
-/// 这是写操作（改写 index），与 `peri/shell` 同类但仅限单文件 git 命令：
+/// 这是写操作（改写 index/工作区），与 `peri/shell` 同类但仅限单文件 git 命令：
 /// spawn 执行、5s 超时、不持 sessions 锁、不创建会话、不经 agent/LLM。
 /// 失败返回 Err（携带 git stderr），由客户端 toast 展示——与只读 RPC 返回
 /// 空结果的展示语义不同。
@@ -1534,10 +1536,11 @@ pub(crate) async fn handle_git_stage_request(params: &Value) -> Result<Value, Ac
     let (program, args): (&str, &[&str]) = match action.as_str() {
         "add" => ("git add", &["--", path.as_str()]),
         "unstage" => ("git reset", &["--", path.as_str()]),
+        "discard" => ("git checkout", &["--", path.as_str()]),
         _ => {
             return Err(AcpError::new(
                 -32602,
-                "peri/git_stage: `action` must be \"add\" or \"unstage\"",
+                "peri/git_stage: `action` must be \"add\", \"unstage\" or \"discard\"",
             ));
         }
     };
