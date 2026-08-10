@@ -404,6 +404,7 @@
                     <div id="diff-pane">
                         <div id="diff-head">
                             <span id="diff-file"></span>
+                            <span id="diff-acts"></span>
                             <span id="diff-mode"></span>
                             <button class="btn" id="btn-close-diff" title="返回变更列表">← 返回</button>
                         </div>
@@ -1696,7 +1697,8 @@
                     ? `<span class="old">${esc(c.renamed_from)}</span> → ` : "") + esc(c.path);
                 const act = isStaged
                     ? `<button class="btn" data-act="unstage" title="取消暂存（退回变更）">− 取消</button>`
-                    : `<button class="btn" data-act="add" title="加入暂存区">+ 暂存</button>`;
+                    : `<button class="btn" data-act="add" title="加入暂存区">+ 暂存</button>` +
+                      (st === "?" ? "" : `<button class="btn danger" data-act="discard" title="丢弃全部工作区修改（不可恢复）">丢弃</button>`);
                 const row = document.createElement("div");
                 row.className = "cnode";
                 row.dataset.path = c.path;
@@ -1708,13 +1710,18 @@
             el.appendChild(sec);
         }
 
-        // 把文件加入暂存区（action="add"）或取消暂存（action="unstage"），成功后刷新清单。
-        // 失败时 toast 展示服务端返回的 git stderr（如非仓库/路径不存在）。
+        // 文件级操作：add/unstage/discard。discard 为破坏性操作，先 confirmBox；
+        // 成功后刷新清单；若从 diff 头栏操作且文件无变更则回清单，否则重载 diff。
         async function stageFile(path, action) {
+            if (action === "discard") {
+                const ok = await confirmBox(`丢弃文件 ${path} 的全部工作区修改？此操作不可恢复。`);
+                if (!ok) return;
+            }
             const cwd = (State.currentCwd && State.currentCwd !== ".") ? State.currentCwd : ".";
             try {
                 await Acp.rpc("peri/git_stage", { cwd, action, path }, "git_stage");
                 await refreshChanges();
+                if (State.diffOpen && State.diffPath === path) await afterGitOp();
             } catch (e) {
                 const msg = ((e && e.message) || "请检查 git 状态").replace(/^peri\/git_stage:\s*/, "");
                 toast(`操作失败: ${msg}`);
@@ -1816,6 +1823,7 @@
             $("diff-pane").style.display = "flex";
             $("diff-file").textContent = c.path + (State.diffUntracked ? " (未跟踪)" : "");
             renderDiffMode();
+            renderDiffActs();
             loadDiff();
         }
 
@@ -1838,9 +1846,30 @@
                 b.onclick = () => {
                     State.diffStaged = b.dataset.mode === "staged";
                     renderDiffMode();
+                    renderDiffActs();
                     loadDiff();
                 };
             });
+        }
+
+        // diff 头栏文件级操作：工作区 [暂存文件][丢弃文件]；暂存 [取消暂存文件]；未跟踪只 [暂存文件]
+        function renderDiffActs() {
+            const el = $("diff-acts");
+            let html = "";
+            if (State.diffStaged) {
+                html += `<button class="btn" data-act="unstage" title="取消暂存（退回变更）">取消暂存文件</button>`;
+            } else if (State.diffUntracked) {
+                html += `<button class="btn" data-act="add" title="加入暂存区">暂存文件</button>`;
+            } else {
+                html += `<button class="btn" data-act="add" title="加入暂存区">暂存文件</button>` +
+                        `<button class="btn danger" data-act="discard" title="丢弃全部工作区修改（不可恢复）">丢弃文件</button>`;
+            }
+            el.innerHTML = html;
+            el.onclick = (ev) => {
+                const btn = ev.target.closest("button[data-act]");
+                if (!btn) return;
+                stageFile(State.diffPath, btn.dataset.act);
+            };
         }
 
         async function loadDiff() {
