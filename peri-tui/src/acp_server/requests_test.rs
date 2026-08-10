@@ -1221,6 +1221,203 @@ async fn test_git_stage_丢弃未跟踪路径报错() {
     assert!(err.message.contains("peri/git_stage"), "应带前缀: {:?}", err);
 }
 
+// ── peri/git_patch：hunk 级 stage/unstage/discard ───────────────────────────
+
+/// 运行 git 并返回 stdout 文本（用于测试内断言 diff 内容）。
+fn git_diff_text(tmp: &tempfile::TempDir, args: &[&str]) -> String {
+    let out = std::process::Command::new("git")
+        .args(args)
+        .current_dir(tmp.path())
+        .output()
+        .unwrap();
+    assert!(out.status.success(), "git {:?} 失败: {:?}", args, out);
+    String::from_utf8_lossy(&out.stdout).into_owned()
+}
+
+/// 把单文件 unified diff 文本拆成"文件头 + 单个 hunk"的 patch 列表。
+/// hunk 以 `@@` 行界定；返回的每个 patch = 文件头行 + 一个 hunk 块。
+/// 与前端 splitDiff 行为一致（前端组装 patch 后经同一 RPC 应用）。
+fn split_diff_hunks(diff: &str) -> Vec<String> {
+    let mut header: Vec<&str> = Vec::new();
+    let mut hunks: Vec<Vec<&str>> = Vec::new();
+    for line in diff.lines() {
+        if line.starts_with("@@") {
+            hunks.push(vec![line]);
+        } else if hunks.is_empty() {
+            header.push(line);
+        } else {
+            hunks.last_mut().unwrap().push(line);
+        }
+    }
+    hunks
+        .into_iter()
+        .map(|h| {
+            let mut p: Vec<String> = header.iter().map(|s| s.to_string()).collect();
+            p.extend(h.iter().map(|s| s.to_string()));
+            p.join("\n")
+        })
+        .collect()
+}
+
+/// 暂存单块：双 hunk 文件暂存块1 → porcelain MM、暂存区仅块1、工作区仅块2。
+/// 注意：两处修改必须相距 >2×上下文行（默认 context=3），否则 git diff 会合并
+/// 成单 hunk。20 行文件改第 3/17 行 → 两块（1-6 / 14-20）互不重叠。
+#[tokio::test]
+async fn test_git_patch_暂存单块() {
+    let tmp = git_repo();
+    std::fs::write(
+        tmp.path().join("a.txt"),
+        "1\n2\n3\n4\n5\n6\n7\n8\n9\n10\n11\n12\n13\n14\n15\n16\n17\n18\n19\n20\n",
+    )
+    .unwrap();
+    git_commit_all(&tmp, "init");
+    std::fs::write(
+        tmp.path().join("a.txt"),
+        "1\n2\nTHREE\n4\n5\n6\n7\n8\n9\n10\n11\n12\n13\n14\n15\n16\nSEVENTEEN\n18\n19\n20\n",
+    )
+    .unwrap();
+
+    let diff = git_diff_text(&tmp, &["diff", "--", "a.txt"]);
+    let patches = split_diff_hunks(&diff);
+    assert_eq!(patches.len(), 2, "应有两块 hunk: {diff}");
+
+    handle_git_patch_request(&json!({
+        "cwd": tmp.path(), "action": "stage", "path": "a.txt", "patch": patches[0]
+    }))
+    .await
+    .unwrap();
+
+    let status = handle_git_status_request(&json!({ "cwd": tmp.path() })).await.unwrap();
+    let changes = status["changes"].as_array().unwrap();
+    assert_eq!(changes[0]["x"], json!("M"), "块1 已暂存");
+    assert_eq!(changes[0]["y"], json!("M"), "块2 仍在工作区");
+
+    let staged = git_diff_text(&tmp, &["diff", "--cached", "--", "a.txt"]);
+    assert!(staged.contains("+THREE"), "暂存区应含块1: {staged}");
+    assert!(!staged.contains("SEVENTEEN"), "暂存区不应含块2: {staged}");
+    let work = git_diff_text(&tmp, &["diff", "--", "a.txt"]);
+    assert!(work.contains("+SEVENTEEN"), "工作区应含块2: {work}");
+    // 注意：git diff 的 hunk 头会把预映像中单词（此处为已暂存的 `THREE`）当作
+    // trailing context 拼进 `@@` 行（`@@ -14,7 +14,7 @@ THREE`），故按 `+THREE`
+    // 变更行断言，而非裸子串
+    assert!(!work.contains("+THREE"), "工作区不应含块1: {work}");
+}
+
+/// 取消暂存单块：全量 add 后取消暂存块1 → 块1 回工作区、块2 留暂存区。
+#[tokio::test]
+async fn test_git_patch_取消暂存单块() {
+    let tmp = git_repo();
+    std::fs::write(
+        tmp.path().join("a.txt"),
+        "1\n2\n3\n4\n5\n6\n7\n8\n9\n10\n11\n12\n13\n14\n15\n16\n17\n18\n19\n20\n",
+    )
+    .unwrap();
+    git_commit_all(&tmp, "init");
+    std::fs::write(
+        tmp.path().join("a.txt"),
+        "1\n2\nTHREE\n4\n5\n6\n7\n8\n9\n10\n11\n12\n13\n14\n15\n16\nSEVENTEEN\n18\n19\n20\n",
+    )
+    .unwrap();
+    git_run(&tmp, &["add", "a.txt"]);
+
+    let diff = git_diff_text(&tmp, &["diff", "--cached", "--", "a.txt"]);
+    let patches = split_diff_hunks(&diff);
+    assert_eq!(patches.len(), 2, "应有两块 hunk: {diff}");
+
+    handle_git_patch_request(&json!({
+        "cwd": tmp.path(), "action": "unstage", "path": "a.txt", "patch": patches[0]
+    }))
+    .await
+    .unwrap();
+
+    let status = handle_git_status_request(&json!({ "cwd": tmp.path() })).await.unwrap();
+    let changes = status["changes"].as_array().unwrap();
+    assert_eq!(changes[0]["x"], json!("M"), "块2 仍在暂存");
+    assert_eq!(changes[0]["y"], json!("M"), "块1 已回工作区");
+
+    let staged = git_diff_text(&tmp, &["diff", "--cached", "--", "a.txt"]);
+    assert!(!staged.contains("THREE"), "块1 应已取消暂存: {staged}");
+    assert!(staged.contains("+SEVENTEEN"), "块2 应仍在暂存区: {staged}");
+    let work = git_diff_text(&tmp, &["diff", "--", "a.txt"]);
+    assert!(work.contains("+THREE"), "块1 应已退回工作区: {work}");
+    assert!(!work.contains("SEVENTEEN"), "工作区不应含块2: {work}");
+}
+
+/// 丢弃单块：块1 恢复 HEAD、块2 保留。
+#[tokio::test]
+async fn test_git_patch_丢弃单块() {
+    let tmp = git_repo();
+    std::fs::write(
+        tmp.path().join("a.txt"),
+        "1\n2\n3\n4\n5\n6\n7\n8\n9\n10\n11\n12\n13\n14\n15\n16\n17\n18\n19\n20\n",
+    )
+    .unwrap();
+    git_commit_all(&tmp, "init");
+    std::fs::write(
+        tmp.path().join("a.txt"),
+        "1\n2\nTHREE\n4\n5\n6\n7\n8\n9\n10\n11\n12\n13\n14\n15\n16\nSEVENTEEN\n18\n19\n20\n",
+    )
+    .unwrap();
+
+    let diff = git_diff_text(&tmp, &["diff", "--", "a.txt"]);
+    let patches = split_diff_hunks(&diff);
+    assert_eq!(patches.len(), 2, "应有两块 hunk: {diff}");
+
+    handle_git_patch_request(&json!({
+        "cwd": tmp.path(), "action": "discard", "path": "a.txt", "patch": patches[0]
+    }))
+    .await
+    .unwrap();
+
+    let content = std::fs::read_to_string(tmp.path().join("a.txt")).unwrap();
+    assert_eq!(
+        content,
+        "1\n2\n3\n4\n5\n6\n7\n8\n9\n10\n11\n12\n13\n14\n15\n16\nSEVENTEEN\n18\n19\n20\n",
+        "块1 应恢复 HEAD、块2 保留"
+    );
+    let work = git_diff_text(&tmp, &["diff", "--", "a.txt"]);
+    assert!(work.contains("+SEVENTEEN"), "块2 应保留: {work}");
+    assert!(!work.contains("THREE"), "块1 应已丢弃: {work}");
+}
+
+/// 参数校验：缺 patch / 非法 action → Err 带前缀。
+#[tokio::test]
+async fn test_git_patch_参数校验() {
+    let tmp = git_repo();
+    let err = handle_git_patch_request(&json!({
+        "cwd": tmp.path(), "action": "stage", "path": "a.txt"
+    }))
+    .await
+    .unwrap_err();
+    assert!(err.message.contains("patch"), "应提示缺 patch: {:?}", err);
+
+    let err = handle_git_patch_request(&json!({
+        "cwd": tmp.path(), "action": "bogus", "path": "a.txt",
+        "patch": "diff --git a/a.txt b/a.txt\n"
+    }))
+    .await
+    .unwrap_err();
+    assert!(err.message.contains("action"), "应提示 action 非法: {:?}", err);
+}
+
+/// patch 内容与文件不符：git apply 失败 → Err 携带 git stderr。
+#[tokio::test]
+async fn test_git_patch_不匹配patch返回错误() {
+    let tmp = git_repo();
+    std::fs::write(tmp.path().join("a.txt"), "one\n").unwrap();
+    git_commit_all(&tmp, "init");
+
+    let err = handle_git_patch_request(&json!({
+        "cwd": tmp.path(), "action": "stage", "path": "a.txt",
+        // preimage `-two` 与文件内容 `one` 不符 → git apply 失败（`-one/+GHOST`
+        // 会恰好匹配文件内容而成功，index 行的伪哈希 git apply 不会校验）
+        "patch": "diff --git a/a.txt b/a.txt\nindex 1111111..2222222 100644\n--- a/a.txt\n+++ b/a.txt\n@@ -1 +1 @@\n-two\n+GHOST\n"
+    }))
+    .await
+    .unwrap_err();
+    assert!(err.message.contains("peri/git_patch"), "应带前缀: {:?}", err);
+}
+
 // ── peri/git_commit：提交已暂存更改 ─────────────────────────────────────────
 
 /// 暂存后提交：返回 ok 与分支+哈希输出，变更清单随之清空。

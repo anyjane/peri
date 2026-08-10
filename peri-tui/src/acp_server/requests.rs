@@ -1590,6 +1590,124 @@ pub(crate) async fn handle_git_stage_request(params: &Value) -> Result<Value, Ac
     Ok(serde_json::json!({ "ok": true }))
 }
 
+/// `peri/git_patch`：web 客户端"变更"面板对单文件执行 hunk 级操作。
+///
+/// 参数 `{ "cwd"?: string, "action": "stage" | "unstage" | "discard",
+/// "path": string, "patch": string }`（cwd 默认 `"."`，path 仅用于错误消息，
+/// 实际内容由 patch 驱动）。`patch` 为前端从 `peri/git_diff` 输出逐字截取的
+/// 单 hunk patch（文件头 + 一个 `@@` 块）。
+/// - `stage`：`git apply --cached --recount --whitespace=nowarn` —— 工作区 hunk 加入暂存区
+/// - `unstage`：`git apply --cached --reverse --recount --whitespace=nowarn` ——
+///   暂存 hunk 退回工作区（修改保留）
+/// - `discard`：`git apply --reverse --recount --whitespace=nowarn` —— 丢弃工作区
+///   hunk（恢复 HEAD，破坏性，客户端须二次确认）
+///
+/// patch 经 child stdin 写入（`-` 读标准输入，不落地临时文件；bash 包装下 stdin
+/// 直通 git apply），文本不进 shell 参数，无注入面。`--recount` 容忍前端组装的
+/// hunk 行数误差、`--whitespace=nowarn` 容忍往返尾随空白。
+/// 写操作（改写 index/工作区），spawn 执行、5s 超时、不持 sessions 锁、不创建
+/// 会话、不经 agent/LLM（同 `peri/git_stage`）。失败返回 Err 携带 git stderr，
+/// 由客户端 toast 展示。
+#[allow(dead_code)] // 尚未接入 mod.rs 的 RPC 分发（后续任务接线后移除）
+pub(crate) async fn handle_git_patch_request(params: &Value) -> Result<Value, AcpError> {
+    let cwd = params
+        .get("cwd")
+        .and_then(|v| v.as_str())
+        .unwrap_or(".")
+        .to_string();
+    let path = params
+        .get("path")
+        .and_then(|v| v.as_str())
+        .unwrap_or("")
+        .trim()
+        .to_string();
+    if path.is_empty() {
+        return Err(AcpError::new(-32602, "peri/git_patch: missing `path`"));
+    }
+    let mut patch = params
+        .get("patch")
+        .and_then(|v| v.as_str())
+        .unwrap_or("")
+        .to_string();
+    if patch.is_empty() {
+        return Err(AcpError::new(-32602, "peri/git_patch: missing `patch`"));
+    }
+    // git apply 对末行无换行的 patch 报 "corrupt patch"；前端 splitDiff 重组后
+    // 可能丢失末尾换行，补一个保证 stdin 管道可应用
+    if !patch.ends_with('\n') {
+        patch.push('\n');
+    }
+    let action = params
+        .get("action")
+        .and_then(|v| v.as_str())
+        .unwrap_or("")
+        .to_string();
+    let args: &[&str] = match action.as_str() {
+        "stage" => &["--cached", "--recount", "--whitespace=nowarn", "-"],
+        "unstage" => &["--cached", "--reverse", "--recount", "--whitespace=nowarn", "-"],
+        "discard" => &["--reverse", "--recount", "--whitespace=nowarn", "-"],
+        _ => {
+            return Err(AcpError::new(
+                -32602,
+                "peri/git_patch: `action` must be \"stage\", \"unstage\" or \"discard\"",
+            ));
+        }
+    };
+
+    let mut command = peri_middlewares::process::shell_command("git apply", args);
+    command
+        .current_dir(&cwd)
+        .stdin(std::process::Stdio::piped())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped())
+        .kill_on_drop(true);
+    #[cfg(unix)]
+    {
+        // 使 bash 成为进程组组长——超时 kill 时连带子进程，避免孤儿进程存活
+        command.process_group(0);
+    }
+
+    let mut child = match command.spawn() {
+        Ok(c) => c,
+        Err(_) => return Err(AcpError::new(-32603, "peri/git_patch: 无法启动 git")),
+    };
+    let pid = child.id();
+    // patch 写入 stdin 后显式 close（EOF），git apply 才结束读取
+    if let Some(mut stdin) = child.stdin.take() {
+        use tokio::io::AsyncWriteExt;
+        if let Err(e) = stdin.write_all(patch.as_bytes()).await {
+            tracing::debug!(error = %e, "peri/git_patch: 写入 stdin 失败");
+        }
+        drop(stdin);
+    }
+    let output = match tokio::time::timeout(
+        std::time::Duration::from_secs(5),
+        child.wait_with_output(),
+    )
+    .await
+    {
+        Ok(Ok(out)) => out,
+        Ok(Err(_)) => return Err(AcpError::new(-32603, "peri/git_patch: 执行失败")),
+        Err(_) => {
+            // 超时：显式杀进程组兜底（kill_on_drop 只杀直接子进程）
+            if let Some(pid) = pid {
+                peri_middlewares::process::kill_process_group(pid, "KILL");
+            }
+            return Err(AcpError::new(-32603, "peri/git_patch: 执行超时"));
+        }
+    };
+    if !output.status.success() {
+        let err = String::from_utf8_lossy(&output.stderr).trim().to_string();
+        let msg = if err.is_empty() {
+            "git apply 执行失败".to_string()
+        } else {
+            err
+        };
+        return Err(AcpError::new(-32603, format!("peri/git_patch: {msg}")));
+    }
+    Ok(serde_json::json!({ "ok": true }))
+}
+
 /// `peri/git_commit`：web 客户端"变更"面板提交已暂存更改。
 ///
 /// 参数 `{ "cwd"?: string, "message": string }`（cwd 默认 `"."`）。
