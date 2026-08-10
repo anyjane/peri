@@ -44,6 +44,7 @@
             .btn:hover { background: #33334a; }
             .btn.primary { background: #2f4a66; border-color: #4a6a8a; }
             .btn.danger:hover { background: #5c2a2a; border-color: #8a4a4a; }
+            .btn.danger { background: #5c2a2a; border-color: #8a4a4a; }
             .btn.stop { background: #5c2a2a; border-color: #8a4a4a; }
             .btn.stop:hover { background: #6d3333; }
             /* 自动滚动开关：开启态 accent 高亮，关闭态 dim */
@@ -242,6 +243,10 @@
             .dl.hunk { background: var(--panel2); }
             .dl.hunk .tx { color: var(--accent); }
             .dl.meta .tx { color: var(--dim); }
+            .dl.hunkbar { padding: 4px 6px 2px; }
+            .dl.hunkbar .tx { display: flex; gap: 6px; }
+            .dl.hunkbar .btn { padding: 1px 8px; font-size: 11px; }
+            #diff-acts { display: flex; gap: 4px; flex-shrink: 0; }
 
             /* ── 状态栏 ── */
             #statusbar { display: flex; gap: 16px; padding: 4px 12px; background: var(--panel);
@@ -847,6 +852,9 @@
             diffUntracked: false,       // 当前文件是否未跟踪（服务端合成全量新增 diff）
             diffHasStaged: false,       // 该文件是否有暂存变更（决定模式切换按钮显隐）
             diffHasWorktree: false,     // 该文件是否有工作区变更
+            diffHeader: null,          // diff 元信息行（diff --git/index/---/+++ 等，逐字原文）
+            diffHunks: [],             // [{header, lines[]}] —— 每个 @@ 块的原始行
+            diffTruncated: false,      // diff 是否被截断（截断时禁用 hunk 操作）
         };
 
         // ═══════════════ 会话侧栏 ═══════════════
@@ -1796,11 +1804,16 @@
                     staged: State.diffStaged,
                     untracked: State.diffUntracked,
                 }, "git_diff");
-                el.innerHTML = renderDiff((res && res.diff) || "");
-                if (res && res.truncated) {
+                const text = (res && res.diff) || "";
+                const split = splitDiff(text);
+                State.diffHeader = split.header;
+                State.diffHunks = split.hunks;
+                State.diffTruncated = !!(res && res.truncated);
+                el.innerHTML = renderDiff(text);
+                if (State.diffTruncated) {
                     const note = document.createElement("div");
                     note.style.cssText = "color:var(--dim);padding:6px;font-size:11px";
-                    note.textContent = "（diff 已截断，仅显示前 200K 字符）";
+                    note.textContent = "（diff 已截断，仅显示前 200K 字符，禁用逐块操作）";
                     el.appendChild(note);
                 }
             } catch (e) {
@@ -1808,41 +1821,64 @@
             }
         }
 
-        // 解析 unified diff 文本为行式渲染：旧/新行号列 + 红绿行色（无外部依赖）。
-        // 元信息行（diff --git/index/---/+++ 等）须先于 +/- 分支判定，否则 `---`/`+++`
-        // 会被误判为删除/新增行。
+        // 把 unified diff 文本拆成文件头 + hunks（保留逐字原文，供 hunk patch 组装）。
+        // 与 renderDiff 的行分类互补：这里是结构化拆分，那里是渲染 + 行号推算。
+        function splitDiff(text) {
+            const lines = text.split("\n");
+            while (lines.length && lines[lines.length - 1] === "") lines.pop();
+            const header = [];
+            const hunks = [];
+            for (const raw of lines) {
+                if (raw.startsWith("@@")) hunks.push({ header: raw, lines: [] });
+                else if (hunks.length) hunks[hunks.length - 1].lines.push(raw);
+                else header.push(raw);
+            }
+            return { header, hunks };
+        }
+
+        // 解析 unified diff 为行式渲染：旧/新行号列 + 红绿行色（无外部依赖）。
+        // 每个 @@ 块头渲染操作按钮行（hunkbar）：未跟踪/截断时整行省略。
+        // 按钮仅带 data-hunk-act/data-i，点击由 #diff-content 事件委托处理。
         function renderDiff(text) {
             if (!text) return '<div style="color:var(--dim);padding:6px">无差异</div>';
-            const lines = text.split("\n");
-            // 丢弃末尾空行：diff 文本以 \n 结尾时 split 会多出幻影行（渲染成多余
-            // 上下文行并错误推进行号）
-            while (lines.length && lines[lines.length - 1] === "") lines.pop();
-            let oldNo = 0, newNo = 0; // 当前 hunk 内旧/新行号（hunk 头重置）
+            const { header, hunks } = splitDiff(text);
             let html = "";
-            for (const raw of lines) {
-                if (raw.startsWith("@@")) {
-                    // `@@ -a[,b] +c[,d] @@`：重置行号
-                    const m = raw.match(/^@@ -(\d+)(?:,\d+)? \+(\d+)(?:,\d+)? @@/);
-                    if (m) { oldNo = +m[1]; newNo = +m[2]; }
-                    html += `<div class="dl hunk"><span class="no"></span><span class="nn"></span><span class="tx">${esc(raw)}</span></div>`;
-                } else if (raw.startsWith("diff --git") || raw.startsWith("index ") ||
-                           raw.startsWith("---") || raw.startsWith("+++") ||
-                           raw.startsWith("new file") || raw.startsWith("deleted file") ||
-                           raw.startsWith("similarity") || raw.startsWith("rename ") ||
-                           raw.startsWith("\\")) {
-                    html += `<div class="dl meta"><span class="no"></span><span class="nn"></span><span class="tx">${esc(raw)}</span></div>`;
-                } else if (raw.startsWith("+")) {
-                    html += `<div class="dl add"><span class="no"></span><span class="nn">${newNo || ""}</span><span class="tx">${esc(raw)}</span></div>`;
-                    if (newNo) newNo++;
-                } else if (raw.startsWith("-")) {
-                    html += `<div class="dl del"><span class="no">${oldNo || ""}</span><span class="nn"></span><span class="tx">${esc(raw)}</span></div>`;
-                    if (oldNo) oldNo++;
-                } else {
-                    html += `<div class="dl ctx"><span class="no">${oldNo || ""}</span><span class="nn">${newNo || ""}</span><span class="tx">${esc(raw)}</span></div>`;
-                    if (oldNo) oldNo++;
-                    if (newNo) newNo++;
-                }
+            for (const raw of header) {
+                html += `<div class="dl meta"><span class="no"></span><span class="nn"></span><span class="tx">${esc(raw)}</span></div>`;
             }
+            if (!hunks.length) {
+                return html || '<div style="color:var(--dim);padding:6px">无差异</div>';
+            }
+            const canHunk = !State.diffUntracked && !State.diffTruncated;
+            hunks.forEach((h, i) => {
+                if (canHunk) {
+                    const acts = State.diffStaged
+                        ? `<button class="btn" data-hunk-act="unstage" data-i="${i}" title="取消暂存此块（退回工作区）">取消此块</button>`
+                        : `<button class="btn" data-hunk-act="stage" data-i="${i}" title="把此块加入暂存区">暂存此块</button>` +
+                          `<button class="btn danger" data-hunk-act="discard" data-i="${i}" title="丢弃此块修改（不可恢复）">丢弃此块</button>`;
+                    html += `<div class="dl hunkbar"><span class="no"></span><span class="nn"></span><span class="tx">${acts}</span></div>`;
+                }
+                html += `<div class="dl hunk"><span class="no"></span><span class="nn"></span><span class="tx">${esc(h.header)}</span></div>`;
+                let oldNo = 0, newNo = 0;
+                const m = h.header.match(/^@@ -(\d+)(?:,\d+)? \+(\d+)(?:,\d+)? @@/);
+                if (m) { oldNo = +m[1]; newNo = +m[2]; }
+                for (const raw of h.lines) {
+                    if (raw.startsWith("\\")) {
+                        // \ No newline at end of file：元信息行，不推进号
+                        html += `<div class="dl meta"><span class="no"></span><span class="nn"></span><span class="tx">${esc(raw)}</span></div>`;
+                    } else if (raw.startsWith("+")) {
+                        html += `<div class="dl add"><span class="no"></span><span class="nn">${newNo || ""}</span><span class="tx">${esc(raw)}</span></div>`;
+                        if (newNo) newNo++;
+                    } else if (raw.startsWith("-")) {
+                        html += `<div class="dl del"><span class="no">${oldNo || ""}</span><span class="nn"></span><span class="tx">${esc(raw)}</span></div>`;
+                        if (oldNo) oldNo++;
+                    } else {
+                        html += `<div class="dl ctx"><span class="no">${oldNo || ""}</span><span class="nn">${newNo || ""}</span><span class="tx">${esc(raw)}</span></div>`;
+                        if (oldNo) oldNo++;
+                        if (newNo) newNo++;
+                    }
+                }
+            });
             return html;
         }
 
