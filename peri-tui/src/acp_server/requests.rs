@@ -1608,7 +1608,6 @@ pub(crate) async fn handle_git_stage_request(params: &Value) -> Result<Value, Ac
 /// 写操作（改写 index/工作区），spawn 执行、5s 超时、不持 sessions 锁、不创建
 /// 会话、不经 agent/LLM（同 `peri/git_stage`）。失败返回 Err 携带 git stderr，
 /// 由客户端 toast 展示。
-#[allow(dead_code)] // 尚未接入 mod.rs 的 RPC 分发（后续任务接线后移除）
 pub(crate) async fn handle_git_patch_request(params: &Value) -> Result<Value, AcpError> {
     let cwd = params
         .get("cwd")

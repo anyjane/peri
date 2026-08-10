@@ -500,6 +500,22 @@ pub async fn run_acp_server(
                         };
                         let _ = transport.send_response(id, result).await;
                     });
+                } else if method == "peri/git_patch" {
+                    // Web 客户端"变更"面板 hunk 级暂存/取消暂存/丢弃（git apply
+                    // --cached [--reverse]，patch 经 stdin 管道）。单文件写操作，
+                    // 5s 超时，spawn 执行不阻塞 ACP 循环、不持 sessions 锁、不创建
+                    // 会话、不经 agent/LLM。失败以 Err 返回，由客户端 toast 展示。
+                    let transport = Arc::clone(&transport);
+                    let git_cancel = connection_cancel.clone();
+                    tokio::spawn(async move {
+                        let result = tokio::select! {
+                            r = requests::handle_git_patch_request(&params) => r,
+                            _ = git_cancel.cancelled() => {
+                                Err(AcpError::new(-32800, "peri/git_patch: connection closed"))
+                            }
+                        };
+                        let _ = transport.send_response(id, result).await;
+                    });
                 } else if method == "peri/git_commit" {
                     // Web 客户端"变更"面板提交已暂存更改（git commit -m）。单仓库
                     // 写操作，15s 超时（pre-commit 钩子可能耗时），spawn 执行不阻塞
