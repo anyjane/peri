@@ -87,7 +87,7 @@ fn test_read_file_bytes_binary() {
 }
 
 #[test]
-fn test_read_file_bytes_目录穿越与不存在返回None() {
+fn test_read_file_bytes_traversal_and_missing_returns_none() {
     let dir = tempdir().unwrap();
     fs::write(dir.path().join("a.txt"), "x").unwrap();
     assert!(read_file_bytes(dir.path(), "../../../etc/passwd").is_none(), "穿越应拒绝");
