@@ -27,9 +27,11 @@ use peri_acp_types::event_data::PredictionAction;
 
 mod notify;
 mod prompt;
+mod queue;
 mod requests;
 
 pub(crate) use notify::{extract_session_id, handle_notification, send_session_info_update};
+pub(crate) use queue::{QueueItem, SessionQueue, SessionQueueStore, snapshot_json};
 pub(crate) use prompt::run_prompt;
 pub(crate) use requests::handle_request;
 
