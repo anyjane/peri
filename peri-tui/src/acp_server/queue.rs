@@ -121,7 +121,7 @@ impl SessionQueueStore {
         let path = self.file_for(session_id);
         let tmp = path.with_extension("json.tmp");
         let bytes = serde_json::to_vec_pretty(q)
-            .map_err(|e| std::io::Error::new(std::io::ErrorKind::Other, e))?;
+            .map_err(std::io::Error::other)?;
         tokio::fs::write(&tmp, bytes).await?;
         tokio::fs::rename(tmp, path).await
     }
@@ -134,10 +134,9 @@ impl SessionQueueStore {
 pub fn decide_advance(stop_reason: &str, result_ok: bool, q: &mut SessionQueue) -> Option<String> {
     let completed = result_ok && stop_reason == "EndTurn";
     // 移除/去标记 running 项
-    if let Some(running_id) = q.running.take() {
-        if completed {
-            q.active.retain(|i| i.id != running_id);
-        }
+    if let Some(running_id) = q.running.take()
+        && completed {
+        q.active.retain(|i| i.id != running_id);
     }
     if !completed {
         return None;

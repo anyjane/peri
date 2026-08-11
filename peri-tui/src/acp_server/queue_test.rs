@@ -1,13 +1,14 @@
 use super::{QueueItem, SessionQueue, SessionQueueStore, decide_advance, queue_dir};
 
 fn q_with_running() -> SessionQueue {
-    let mut q = SessionQueue::default();
-    q.active = vec![
-        QueueItem { id: "r1".into(), text: "running".into(), created_at: 1 },
-        QueueItem { id: "a1".into(), text: "next".into(), created_at: 2 },
-    ];
-    q.running = Some("r1".into());
-    q
+    SessionQueue {
+        active: vec![
+            QueueItem { id: "r1".into(), text: "running".into(), created_at: 1 },
+            QueueItem { id: "a1".into(), text: "next".into(), created_at: 2 },
+        ],
+        running: Some("r1".into()),
+        ..SessionQueue::default()
+    }
 }
 
 #[test]
@@ -40,8 +41,10 @@ fn decide_advance_error_keeps_running_item_no_advance() {
 
 #[test]
 fn decide_advance_empty_active_no_advance() {
-    let mut q = SessionQueue::default();
-    q.running = Some("r1".into());
+    let mut q = SessionQueue {
+        running: Some("r1".into()),
+        ..SessionQueue::default()
+    };
     let next = decide_advance("EndTurn", true, &mut q);
     assert_eq!(next, None);
 }
