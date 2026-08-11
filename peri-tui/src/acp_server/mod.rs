@@ -18,7 +18,7 @@ pub use peri_acp::session::state_builders::{
     apply_profile_effort, apply_thinking_effort, build_config_options, build_mode_state,
     parse_permission_mode,
 };
-use peri_acp::transport::types::{AcpError, IncomingMessage};
+use peri_acp::transport::types::{AcpError, IncomingMessage, RequestId};
 use peri_agent::{agent::AgentCancellationToken, interaction::ChannelState, messages::BaseMessage};
 use peri_middlewares::prelude::*;
 
@@ -149,6 +149,250 @@ impl SessionRegistry {
     }
 }
 
+/// 为某会话 spawn 一条 prompt 执行任务：提取 AgentPool → 取 per-session 串行锁 →
+/// `tokio::spawn(run_prompt → 恢复 pool → prediction → 队列 drain)`。
+/// 供 `session/prompt` 分发、`queue/run` 与自动排空复用。任务完成后经
+/// `transport.send_response(id, result)` 回包，并推送 `session/update`。
+async fn spawn_prompt_task(
+    cfg: &AcpServerConfig,
+    registry: &SessionRegistry,
+    transport: Arc<dyn peri_acp::transport::AcpTransport>,
+    params: serde_json::Value,
+    id: RequestId,
+) {
+    let sessions = registry.sessions.clone();
+    let prompt_locks = registry.prompt_locks.clone();
+    let prompt_session_id = extract_session_id(&params, "").to_string();
+
+    // Extract AgentPool from session, wrap in Arc<Mutex> for
+    // in-place modification inside executor.
+    let pool_arc = {
+        let mut sessions = sessions.lock().await;
+        let pool = sessions
+            .get_mut(&prompt_session_id)
+            .map(|s| {
+                std::mem::replace(
+                    &mut s.agent_pool,
+                    peri_acp::session::agent_pool::AgentPool::new(),
+                )
+            })
+            .unwrap_or_default();
+        Arc::new(parking_lot::Mutex::new(pool))
+    };
+
+    let prompt_lock = {
+        let mut locks = prompt_locks.lock().await;
+        locks
+            .entry(prompt_session_id.clone())
+            .or_insert_with(|| Arc::new(tokio::sync::Mutex::new(())))
+            .clone()
+    };
+
+    let cfg = cfg.clone();
+    let pred_caps_registry = cfg.session_manager.caps_registry();
+    tokio::spawn(async move {
+        // Serialize prompts per session: wait for any in-flight prompt to finish
+        // so that state.history is up-to-date when this prompt reads it.
+        let _guard = prompt_lock.lock().await;
+        let result = run_prompt(
+            params,
+            &sessions,
+            &cfg.provider,
+            &cfg.peri_config,
+            &cfg.permission_mode,
+            cfg.cron_scheduler.clone(),
+            &cfg.plugin_skill_roots,
+            &cfg.plugin_agent_dirs,
+            &cfg.plugin_loaded,
+            &cfg.hook_groups,
+            cfg.mcp_pool.clone(),
+            cfg.channel_state.clone(),
+            cfg.tool_search_index.clone(),
+            cfg.shared_tools.clone(),
+            &cfg.plugin_lsp_servers,
+            &transport,
+            &cfg.thread_store,
+            cfg.langfuse_session.clone(),
+            pool_arc.clone(),
+            cfg.session_manager.clone(),
+        )
+        .await;
+
+        // Restore AgentPool back into session
+        if let Ok(mutex) = Arc::try_unwrap(pool_arc) {
+            let mut sessions = sessions.lock().await;
+            if let Some(state) = sessions.get_mut(&prompt_session_id) {
+                state.agent_pool = mutex.into_inner();
+            }
+        }
+
+        // 队列自动排空挂接点：Task 5 在此插入 maybe_advance 调用。
+
+        // Prediction: agent 成功完成后发起预测输入请求
+        if result.is_ok() {
+            let pred_transport = Arc::clone(&transport);
+            let pred_session_id = prompt_session_id.clone();
+            let pred_provider = cfg.provider.clone();
+            let pred_sessions = sessions.clone();
+            let pred_thread_store = cfg.thread_store.clone();
+
+            tokio::spawn(async move {
+                tracing::debug!("Prediction task started");
+                // 从 session 获取最新历史与当前标题
+                let (history, cwd, current_title) = {
+                    let sessions = pred_sessions.lock().await;
+                    match sessions.get(&pred_session_id) {
+                        Some(s) => {
+                            (s.history.clone(), s.cwd.clone(), s.title.clone())
+                        }
+                        None => {
+                            tracing::debug!("Prediction: session not found");
+                            return;
+                        }
+                    }
+                };
+
+                // 取最近 10 条消息作为上下文（排除 System 消息）
+                let recent: Vec<_> = history
+                    .iter()
+                    .rev()
+                    .filter(|m| !m.is_system())
+                    .take(10)
+                    .cloned()
+                    .collect();
+                let recent: Vec<_> = recent.into_iter().rev().collect();
+
+                if recent.is_empty() {
+                    tracing::debug!("Prediction: no recent messages");
+                    return;
+                }
+                tracing::debug!(count = recent.len(), "Prediction: got messages");
+
+                // 直接复用已构建的 LlmProvider（绕过 from_config）
+                let llm_provider = pred_provider.read().clone();
+                tracing::debug!("Prediction: LLM provider ready");
+
+                // Facade：agent 构建与执行统一由 peri-acp executor 承担，
+                // TUI 层不再直接构建 Agent（遵守 CLAUDE.md [TRAP]）。
+                let result = peri_acp::session::executor::execute_prediction(
+                    llm_provider,
+                    recent,
+                    &cwd,
+                    current_title.as_deref(),
+                )
+                .await;
+
+                match result {
+                    Ok(actions) => {
+                        if actions.is_empty() {
+                            tracing::debug!("Prediction: empty actions");
+                            return;
+                        }
+                        // 元数据动作写入 session 状态；标题变更待持久化并推送
+                        let mut applied_title: Option<String> = None;
+                        {
+                            let mut sessions = pred_sessions.lock().await;
+                            if let Some(state) = sessions.get_mut(&pred_session_id)
+                            {
+                                for action in &actions {
+                                    match action {
+                                        PredictionAction::SetTitle { title } => {
+                                            let title = title.trim();
+                                            if !title.is_empty() {
+                                                state.title =
+                                                    Some(title.to_string());
+                                                applied_title =
+                                                    Some(title.to_string());
+                                            }
+                                        }
+                                        PredictionAction::AddTag { tag }
+                                            if !state.tags.contains(tag) =>
+                                        {
+                                            state.tags.push(tag.clone());
+                                        }
+                                        _ => {}
+                                    }
+                                }
+                            }
+                        }
+                        // 标题变更：持久化到 thread store，并推送 session/update
+                        // 供标题栏与外部客户端刷新（与 session/rename 行为一致）
+                        if let Some(title) = applied_title {
+                            if let Err(e) = pred_thread_store
+                                .update_title(&pred_session_id, &title)
+                                .await
+                            {
+                                tracing::warn!(
+                                    session_id = %pred_session_id,
+                                    error = %e,
+                                    "Prediction: failed to persist title"
+                                );
+                            }
+                            notify::send_session_info_update_with_title(
+                                pred_transport.as_ref(),
+                                &pred_session_id,
+                                Some(&title),
+                            )
+                            .await;
+                        }
+                        let caps = pred_caps_registry
+                            .get(&pred_session_id)
+                            .map(|r| r.clone())
+                            .unwrap_or_default();
+                        if caps.prediction {
+                            // text 字段取首个 Placeholder（兼容旧消费方）
+                            let text = actions
+                                .iter()
+                                .find_map(|a| match a {
+                                    PredictionAction::Placeholder { text } => {
+                                        Some(text.clone())
+                                    }
+                                    _ => None,
+                                })
+                                .unwrap_or_default();
+                            let actions_json: Vec<serde_json::Value> = actions
+                                .iter()
+                                .filter_map(|a| serde_json::to_value(a).ok())
+                                .collect();
+                            tracing::debug!(
+                                count = actions.len(),
+                                "Prediction ready, sending notification"
+                            );
+                            let _ = pred_transport
+                                .send_notification(
+                                    "peri/prediction_ready",
+                                    serde_json::json!({
+                                        "sessionId": pred_session_id,
+                                        "text": text,
+                                        "actions": actions_json,
+                                    }),
+                                )
+                                .await;
+                        } else {
+                            tracing::debug!(
+                                "Prediction ready but cap not declared, suppressing notification"
+                            );
+                        }
+                    }
+                    Err(peri_acp::session::executor::PredictionError::Failed(
+                        e,
+                    )) => {
+                        tracing::debug!(error = %e, "Prediction fork failed");
+                    }
+                    Err(peri_acp::session::executor::PredictionError::Timeout) => {
+                        tracing::debug!("Prediction fork timed out (30s)");
+                    }
+                }
+            });
+        }
+
+        let _ = transport.send_response(id, result).await;
+        if !prompt_session_id.is_empty() {
+            send_session_info_update(transport.as_ref(), &prompt_session_id).await;
+        }
+    });
+}
+
 /// Main ACP server loop. Accepts any `AcpTransport` (mpsc for TUI, stdio for IDE).
 ///
 /// `session/prompt` is spawned into a background task so the loop stays
@@ -182,250 +426,16 @@ pub async fn run_acp_server(
                 if method == "session/prompt" {
                     // Spawn long-running prompt execution so the server loop
                     // continues processing session/cancel notifications.
-                    let sessions = sessions.clone();
-                    let transport = Arc::clone(&transport);
-                    let provider = cfg.provider.clone();
-                    let peri_config = cfg.peri_config.clone();
-                    let permission_mode = cfg.permission_mode.clone();
-                    let cron_scheduler = cfg.cron_scheduler.clone();
-                    let plugin_skill_roots = cfg.plugin_skill_roots.clone();
-                    let plugin_agent_dirs = cfg.plugin_agent_dirs.clone();
-                    let plugin_loaded = cfg.plugin_loaded.clone();
-                    let hook_groups = cfg.hook_groups.clone();
-                    let mcp_pool = cfg.mcp_pool.clone();
-                    let channel_state = cfg.channel_state.clone();
-                    let tool_search_index = cfg.tool_search_index.clone();
-                    let shared_tools = cfg.shared_tools.clone();
-                    let plugin_lsp_servers = cfg.plugin_lsp_servers.clone();
-                    let thread_store = cfg.thread_store.clone();
-                    let prompt_session_id = extract_session_id(&params, "").to_string();
-                    let langfuse_session = cfg.langfuse_session.clone();
-                    let session_manager = cfg.session_manager.clone();
-                    let pred_caps_registry = session_manager.caps_registry();
-
-                    // Extract AgentPool from session, wrap in Arc<Mutex> for
-                    // in-place modification inside executor.
-                    let pool_arc = {
-                        let mut sessions = sessions.lock().await;
-                        let pool = sessions
-                            .get_mut(&prompt_session_id)
-                            .map(|s| {
-                                std::mem::replace(
-                                    &mut s.agent_pool,
-                                    peri_acp::session::agent_pool::AgentPool::new(),
-                                )
-                            })
-                            .unwrap_or_default();
-                        Arc::new(parking_lot::Mutex::new(pool))
-                    };
-
-                    let prompt_lock = {
-                        let mut locks = prompt_locks.lock().await;
-                        locks
-                            .entry(prompt_session_id.clone())
-                            .or_insert_with(|| Arc::new(tokio::sync::Mutex::new(())))
-                            .clone()
-                    };
-
-                    tokio::spawn(async move {
-                        // Serialize prompts per session: wait for any in-flight prompt to finish
-                        // so that state.history is up-to-date when this prompt reads it.
-                        let _guard = prompt_lock.lock().await;
-                        let result = run_prompt(
-                            params,
-                            &sessions,
-                            &provider,
-                            &peri_config,
-                            &permission_mode,
-                            cron_scheduler,
-                            &plugin_skill_roots,
-                            &plugin_agent_dirs,
-                            &plugin_loaded,
-                            &hook_groups,
-                            mcp_pool,
-                            channel_state,
-                            tool_search_index,
-                            shared_tools,
-                            &plugin_lsp_servers,
-                            &transport,
-                            &thread_store,
-                            langfuse_session,
-                            pool_arc.clone(),
-                            session_manager,
+                    spawn_prompt_task(&cfg, &registry, Arc::clone(&transport), params.clone(), id)
+                        .await;
+                } else if method == "queue/run" {
+                    // （Task 5 实现，本任务先留占位）
+                    let _ = transport
+                        .send_response(
+                            id,
+                            Err(AcpError::new(-32601, "queue/run: not implemented yet")),
                         )
                         .await;
-
-                        // Prediction: agent 成功完成后发起预测输入请求
-                        if result.is_ok() {
-                            let pred_transport = Arc::clone(&transport);
-                            let pred_session_id = prompt_session_id.clone();
-                            let pred_provider = provider.clone();
-                            let pred_sessions = sessions.clone();
-                            let pred_thread_store = thread_store.clone();
-
-                            tokio::spawn(async move {
-                                tracing::debug!("Prediction task started");
-                                // 从 session 获取最新历史与当前标题
-                                let (history, cwd, current_title) = {
-                                    let sessions = pred_sessions.lock().await;
-                                    match sessions.get(&pred_session_id) {
-                                        Some(s) => {
-                                            (s.history.clone(), s.cwd.clone(), s.title.clone())
-                                        }
-                                        None => {
-                                            tracing::debug!("Prediction: session not found");
-                                            return;
-                                        }
-                                    }
-                                };
-
-                                // 取最近 10 条消息作为上下文（排除 System 消息）
-                                let recent: Vec<_> = history
-                                    .iter()
-                                    .rev()
-                                    .filter(|m| !m.is_system())
-                                    .take(10)
-                                    .cloned()
-                                    .collect();
-                                let recent: Vec<_> = recent.into_iter().rev().collect();
-
-                                if recent.is_empty() {
-                                    tracing::debug!("Prediction: no recent messages");
-                                    return;
-                                }
-                                tracing::debug!(count = recent.len(), "Prediction: got messages");
-
-                                // 直接复用已构建的 LlmProvider（绕过 from_config）
-                                let llm_provider = pred_provider.read().clone();
-                                tracing::debug!("Prediction: LLM provider ready");
-
-                                // Facade：agent 构建与执行统一由 peri-acp executor 承担，
-                                // TUI 层不再直接构建 Agent（遵守 CLAUDE.md [TRAP]）。
-                                let result = peri_acp::session::executor::execute_prediction(
-                                    llm_provider,
-                                    recent,
-                                    &cwd,
-                                    current_title.as_deref(),
-                                )
-                                .await;
-
-                                match result {
-                                    Ok(actions) => {
-                                        if actions.is_empty() {
-                                            tracing::debug!("Prediction: empty actions");
-                                            return;
-                                        }
-                                        // 元数据动作写入 session 状态；标题变更待持久化并推送
-                                        let mut applied_title: Option<String> = None;
-                                        {
-                                            let mut sessions = pred_sessions.lock().await;
-                                            if let Some(state) = sessions.get_mut(&pred_session_id)
-                                            {
-                                                for action in &actions {
-                                                    match action {
-                                                        PredictionAction::SetTitle { title } => {
-                                                            let title = title.trim();
-                                                            if !title.is_empty() {
-                                                                state.title =
-                                                                    Some(title.to_string());
-                                                                applied_title =
-                                                                    Some(title.to_string());
-                                                            }
-                                                        }
-                                                        PredictionAction::AddTag { tag }
-                                                            if !state.tags.contains(tag) =>
-                                                        {
-                                                            state.tags.push(tag.clone());
-                                                        }
-                                                        _ => {}
-                                                    }
-                                                }
-                                            }
-                                        }
-                                        // 标题变更：持久化到 thread store，并推送 session/update
-                                        // 供标题栏与外部客户端刷新（与 session/rename 行为一致）
-                                        if let Some(title) = applied_title {
-                                            if let Err(e) = pred_thread_store
-                                                .update_title(&pred_session_id, &title)
-                                                .await
-                                            {
-                                                tracing::warn!(
-                                                    session_id = %pred_session_id,
-                                                    error = %e,
-                                                    "Prediction: failed to persist title"
-                                                );
-                                            }
-                                            notify::send_session_info_update_with_title(
-                                                pred_transport.as_ref(),
-                                                &pred_session_id,
-                                                Some(&title),
-                                            )
-                                            .await;
-                                        }
-                                        let caps = pred_caps_registry
-                                            .get(&pred_session_id)
-                                            .map(|r| r.clone())
-                                            .unwrap_or_default();
-                                        if caps.prediction {
-                                            // text 字段取首个 Placeholder（兼容旧消费方）
-                                            let text = actions
-                                                .iter()
-                                                .find_map(|a| match a {
-                                                    PredictionAction::Placeholder { text } => {
-                                                        Some(text.clone())
-                                                    }
-                                                    _ => None,
-                                                })
-                                                .unwrap_or_default();
-                                            let actions_json: Vec<serde_json::Value> = actions
-                                                .iter()
-                                                .filter_map(|a| serde_json::to_value(a).ok())
-                                                .collect();
-                                            tracing::debug!(
-                                                count = actions.len(),
-                                                "Prediction ready, sending notification"
-                                            );
-                                            let _ = pred_transport
-                                                .send_notification(
-                                                    "peri/prediction_ready",
-                                                    serde_json::json!({
-                                                        "sessionId": pred_session_id,
-                                                        "text": text,
-                                                        "actions": actions_json,
-                                                    }),
-                                                )
-                                                .await;
-                                        } else {
-                                            tracing::debug!(
-                                                "Prediction ready but cap not declared, suppressing notification"
-                                            );
-                                        }
-                                    }
-                                    Err(peri_acp::session::executor::PredictionError::Failed(
-                                        e,
-                                    )) => {
-                                        tracing::debug!(error = %e, "Prediction fork failed");
-                                    }
-                                    Err(peri_acp::session::executor::PredictionError::Timeout) => {
-                                        tracing::debug!("Prediction fork timed out (30s)");
-                                    }
-                                }
-                            });
-                        }
-
-                        // Restore AgentPool back into session
-                        if let Ok(mutex) = Arc::try_unwrap(pool_arc) {
-                            let mut sessions = sessions.lock().await;
-                            if let Some(state) = sessions.get_mut(&prompt_session_id) {
-                                state.agent_pool = mutex.into_inner();
-                            }
-                        }
-
-                        let _ = transport.send_response(id, result).await;
-                        if !prompt_session_id.is_empty() {
-                            send_session_info_update(transport.as_ref(), &prompt_session_id).await;
-                        }
-                    });
                 } else if method == "peri/shell" {
                     // Web 客户端 `!cmd` 本地 shell 执行。spawn 执行（最长 60s），
                     // 不阻塞 ACP 循环（session/cancel 等仍可处理）、不持有 sessions 锁、
