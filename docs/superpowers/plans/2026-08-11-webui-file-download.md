@@ -435,12 +435,14 @@ Co-Authored-By: deepseek-v4-flash <deepseek-ai@claude-code-best.win>"
 在 `peri-tui/web-static/index.html` 的 `.fnode.dir .nm { color: var(--accent); }`（行 184）之后插入：
 
 ```css
-            .fnode .dl { visibility: hidden; margin-left: auto; border: none; background: none;
-                         color: var(--dim); cursor: pointer; font-size: 12px; padding: 0 4px;
-                         line-height: 1; border-radius: 3px; }
-            .fnode:hover .dl { visibility: visible; }
-            .fnode .dl:hover { color: var(--accent); background: var(--panel2); }
+            .fnode .dlbtn { visibility: hidden; margin-left: auto; border: none; background: none;
+                            color: var(--dim); cursor: pointer; font-size: 12px; padding: 0 4px;
+                            line-height: 1; border-radius: 3px; }
+            .fnode:hover .dlbtn { visibility: visible; }
+            .fnode .dlbtn:hover { color: var(--accent); background: var(--panel2); }
 ```
+
+> 注意：类名用 `dlbtn` 而非 `dl` —— diff 面板已有无作用域的 `.dl` 规则（`min-height:18px`/`display:flex`），同名会继承导致文件行比目录行高 ~2px（final review 已按此修正）。
 
 - [ ] **Step 2: 文件节点渲染加下载按钮**
 
@@ -448,7 +450,7 @@ Co-Authored-By: deepseek-v4-flash <deepseek-ai@claude-code-best.win>"
 
 ```js
                 return `<div class="fnode file" data-path="${esc(full)}"><span class="ic">·</span>
-                    <span class="nm">${esc(e.name)}</span><button class="dl" title="下载">⤓</button></div>`;
+                    <span class="nm">${esc(e.name)}</span><button class="dlbtn" title="下载">⤓</button></div>`;
 ```
 
 - [ ] **Step 3: 绑定下载按钮事件**
@@ -462,7 +464,7 @@ Co-Authored-By: deepseek-v4-flash <deepseek-ai@claude-code-best.win>"
                     openFile(node.dataset.path);
                 };
                 // 下载按钮：stopPropagation 防止触发 openFile
-                node.querySelector(".dl").onclick = (ev) => {
+                node.querySelector(".dlbtn").onclick = (ev) => {
                     ev.stopPropagation();
                     downloadFile(node.dataset.path);
                 };
