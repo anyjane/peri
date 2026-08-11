@@ -2735,12 +2735,18 @@
 
         // ── 任务队列面板（服务端持久化）──
         async function refreshQueue() {
-            if (!State.currentId) { State.queue = { active: [], suspend: [], running: null }; renderQueuePanel(); return; }
-            try {
-                const r = await Acp.rpc("queue/get", { sessionId: State.currentId }, "queue/get");
-                State.queue = { active: r.active || [], suspend: r.suspend || [], running: r.running || null };
-            } catch (e) { State.queue = { active: [], suspend: [], running: null }; }
+            if (!State.currentId) {
+                State.queue = { active: [], suspend: [], running: null };
+            } else {
+                try {
+                    const r = await Acp.rpc("queue/get", { sessionId: State.currentId }, "queue/get");
+                    State.queue = { active: r.active || [], suspend: r.suspend || [], running: r.running || null };
+                } catch (e) { State.queue = { active: [], suspend: [], running: null }; }
+            }
+            // prompting 由服务端 running 标记派生：重连/重载中断的 drain 恢复停止能力
+            State.prompting = !!State.queue.running;
             renderQueuePanel();
+            renderPromptState();
         }
 
         function renderQueuePanel() {
@@ -2922,9 +2928,11 @@
                 }
             }
             // 本轮结束（成功/失败/已取消均视为空闲）；队列排空由服务端 drain 驱动，
-            // 不再本地续发（需求 7）
+            // 不再本地续发（需求 7）。prompting 由服务端 running 标记派生：drain 可能在
+            // 响应返回前已启动（maybe_advance 先于 send_response 广播 queue/update
+            // running=Q1），此处不能无条件清零，否则排空期间停止/提交分流失效。
             State.cancelRequested = false;
-            State.prompting = false;
+            State.prompting = !!State.queue.running;
             renderPromptState();
         }
 
@@ -2965,9 +2973,10 @@
             asst.text = out;
             renderMessage(asst);
             scrollBottom();
-            // `!cmd` 不经队列（即时本地执行），结束即空闲
+            // `!cmd` 不经队列（即时本地执行），结束即空闲；但若此刻服务端恰好
+            // 有排空任务在跑（running 标记非空），保持 prompting（派生自 running）
             State.cancelRequested = false;
-            State.prompting = false;
+            State.prompting = !!State.queue.running;
             renderPromptState();
         }
 
@@ -2979,18 +2988,15 @@
             Acp.on("queue/update", (params) => {
                 if (!params || params.sessionId !== State.currentId) return;
                 const running = params.running || null;
-                const wasRunning = State.queue.running;
                 State.queue = { active: params.active || [], suspend: params.suspend || [], running };
-                if (running && !wasRunning) {
-                    // 服务端自动排空启动：进入 prompting（停止按钮/提交分流生效）
-                    State.prompting = true;
-                    State.cancelRequested = false;
-                    renderPromptState();
-                } else if (!running && wasRunning) {
-                    // 本任务结束（完成/取消）：空闲
-                    State.prompting = false;
-                    renderPromptState();
-                }
+                // prompting 无条件由服务端 running 标记派生（取代原来的跃迁判定）：
+                // 排空转回合（Some→Some）持续保持 prompting → 停止按钮 / 需求 7 提交
+                // 分流全程有效；运行结束（running→null，完成/取消）回空闲，队列保留。
+                State.prompting = !!running;
+                // 新任务运行：重臂停止按钮（清掉上一任务遗留的 cancelRequested，
+                // 如取消后点 "▶ 开始" 恢复排空的场景）
+                if (running) State.cancelRequested = false;
+                renderPromptState();
                 renderQueuePanel();
             });
             // 服务端发起的交互请求：AskUser 问题与权限审批（此前未注册 → 静默丢弃 → 服务端 30s 超时）
