@@ -435,6 +435,7 @@
                             <span id="queue-session" style="max-width:120px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap"></span>
                             <span class="spacer"></span>
                             <button class="btn" id="btn-queue-run" title="开始执行 ACTIVE 队列">▶ 开始</button>
+                            <button class="btn" id="btn-queue-clear" title="清空 SUSPEND 队列">清空</button>
                             <button class="btn" id="btn-queue-collapse" title="折叠/展开">▾</button>
                         </div>
                         <div id="queue-running" style="display:none"><span class="lbl">运行中</span> <span id="queue-running-text"></span></div>
@@ -503,8 +504,7 @@
                 ws.onclose = () => {
                     if (this.ws !== ws) return;
                     setConn("已断开", false);
-                    // 拒绝所有在途请求：防止 session/prompt 等 promise 永不 settle，
-                    // 导致 submitPrompt 挂起、停止按钮与输入队列永久卡死（断线楔死）。
+                    // 防止在途 rpc 挂起、停止按钮状态永久卡死（断线楔死）。
                     this.pending.forEach((p) => p.reject({ code: -32000, message: "连接已断开" }));
                     this.pending.clear();
                     // 清空 AskUser 模态框队列（stale 弹窗 / askActive 卡死）
@@ -2579,6 +2579,17 @@
                 localStorage.setItem("peri.queueCollapsed", State.queueCollapsed ? "1" : "0");
                 $("queue-pane").classList.toggle("collapsed", State.queueCollapsed);
                 $("btn-queue-collapse").textContent = State.queueCollapsed ? "▸" : "▾";
+            };
+            // 清空 SUSPEND 队列（不影响 ACTIVE / running）
+            $("btn-queue-clear").onclick = async () => {
+                if (!State.currentId || !State.queue.suspend.length) return;
+                const ok = await confirmBox("清空 SUSPEND 队列？");
+                if (!ok) return;
+                try {
+                    const r = await Acp.rpc("queue/clear", { sessionId: State.currentId, list: "suspend" }, "queue/clear");
+                    State.queue = { active: r.active || [], suspend: r.suspend || [], running: r.running || null };
+                } catch (e) { toast("清空失败: " + (e && e.message)); }
+                renderQueuePanel();
             };
             // 初始折叠态
             State.queueCollapsed = localStorage.getItem("peri.queueCollapsed") === "1";
