@@ -4,7 +4,7 @@ mod parser;
 use std::path::PathBuf;
 
 use async_trait::async_trait;
-pub use file_reader::{FileContent, read_file_content};
+pub use file_reader::{FileContent, read_file_bytes, read_file_content};
 use peri_agent::{
     error::AgentResult,
     messages::{BaseMessage, ContentBlock},
