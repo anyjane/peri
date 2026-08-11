@@ -182,11 +182,11 @@
             .fnode:hover { background: var(--panel2); }
             .fnode .ic { color: var(--dim); }
             .fnode.dir .nm { color: var(--accent); }
-            .fnode .dl { visibility: hidden; margin-left: auto; border: none; background: none;
-                         color: var(--dim); cursor: pointer; font-size: 12px; padding: 0 4px;
-                         line-height: 1; border-radius: 3px; }
-            .fnode:hover .dl { visibility: visible; }
-            .fnode .dl:hover { color: var(--accent); background: var(--panel2); }
+            .fnode .dlbtn { visibility: hidden; margin-left: auto; border: none; background: none;
+                            color: var(--dim); cursor: pointer; font-size: 12px; padding: 0 4px;
+                            line-height: 1; border-radius: 3px; }
+            .fnode:hover .dlbtn { visibility: visible; }
+            .fnode .dlbtn:hover { color: var(--accent); background: var(--panel2); }
             #editor-pane { flex: 1; display: none; flex-direction: column; min-height: 0; }
             #editor-head { padding: 6px 10px; border-bottom: 1px solid var(--border); display: flex;
                            gap: 6px; align-items: center; font-size: 12px; }
@@ -1584,7 +1584,7 @@
                         <span class="nm">${esc(e.name)}/</span></div>`;
                 }
                 return `<div class="fnode file" data-path="${esc(full)}"><span class="ic">·</span>
-                    <span class="nm">${esc(e.name)}</span><button class="dl" title="下载">⤓</button></div>`;
+                    <span class="nm">${esc(e.name)}</span><button class="dlbtn" title="下载">⤓</button></div>`;
             }).join("");
             el.querySelectorAll(".fnode.dir").forEach((node) => {
                 node.onclick = async (ev) => {
@@ -1608,7 +1608,7 @@
                     openFile(node.dataset.path);
                 };
                 // 下载按钮：stopPropagation 防止触发 openFile
-                node.querySelector(".dl").onclick = (ev) => {
+                node.querySelector(".dlbtn").onclick = (ev) => {
                     ev.stopPropagation();
                     downloadFile(node.dataset.path);
                 };
