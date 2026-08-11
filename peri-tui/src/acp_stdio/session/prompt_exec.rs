@@ -11,6 +11,7 @@ use peri_acp_types::PeriCaps;
 use peri_agent::{agent::AgentCancellationToken, messages::MessageContent};
 
 use super::super::context::StdioContext;
+use super::control::send_queue_update;
 
 /// Prompt 执行的完整参数集合。
 pub(crate) struct PromptExecParams {
@@ -27,7 +28,8 @@ pub(crate) struct PromptExecParams {
     pub cancel: AgentCancellationToken,
     pub pool: Arc<parking_lot::Mutex<peri_acp::session::agent_pool::AgentPool>>,
     pub thread_id: String,
-    pub responder: Responder<PromptResponse>,
+    /// `None` 表示服务端自发任务（drain 续跑）：响应无处可发，跳过。
+    pub responder: Option<Responder<PromptResponse>>,
     pub peri_caps: PeriCaps,
 }
 
@@ -60,6 +62,9 @@ pub(crate) async fn run(params: PromptExecParams) {
         peri_caps,
     ));
     let event_sink_for_notif = Arc::clone(&event_sink);
+    // 保留客户端 ConnectionTo 供 drain 广播 queue/update 与自触发续跑
+    // （下方 `let cx = executor::SessionContext` 会遮蔽原始 cx）。
+    let client_cx = cx.clone();
 
     // Snapshot provider / config (release guards before await).
     let provider_snapshot = ctx.provider.read().clone();
@@ -189,9 +194,44 @@ pub(crate) async fn run(params: PromptExecParams) {
         executor::PromptStopReason::MaxTurnRequests => StopReason::MaxTurnRequests,
         executor::PromptStopReason::EndTurn => StopReason::EndTurn,
     };
-    let _ = responder.respond(PromptResponse::new(acp_stop_reason));
+    if let Some(responder) = responder {
+        let _ = responder.respond(PromptResponse::new(acp_stop_reason));
+    }
 
     // Send SessionInfoUpdate after prompt completes.
     let info = SessionInfoUpdate::new().updated_at(chrono::Utc::now().to_rfc3339());
     event_sink_for_notif.send_update(SessionUpdate::SessionInfoUpdate(info));
+
+    // ── 队列自动排空（双端一致语义）：EndTurn 成功 → 移除 running 并取下一个；
+    //    取消/出错 → running 去标记留 active，不排空。──
+    let (stop_reason, ok) = match result.stop_reason {
+        executor::PromptStopReason::Cancelled => ("Cancelled".to_string(), false),
+        executor::PromptStopReason::MaxTurnRequests => ("MaxTurnRequests".to_string(), false),
+        executor::PromptStopReason::EndTurn => ("EndTurn".to_string(), result.ok),
+    };
+    let next_text = {
+        let mut q = ctx.queues.get(&sid).await;
+        let next = crate::acp_server::decide_advance(&stop_reason, ok, &mut q);
+        let q2 = ctx.queues.update(&sid, |cur| { *cur = q.clone(); }).await;
+        send_queue_update(&client_cx, &sid, &q2);
+        next
+    };
+    if let Some(text) = next_text {
+        // 不能 `.await` / `tokio::spawn` spawn_prompt：run 的 future 会因此包含
+        // spawn_prompt 的 future 类型，而后者（其内部 tokio::spawn 的闭包）又包含
+        // run 的 future —— 递归 future 类型（E0391 类型环）。与进程内 maybe_advance
+        // 同解（queue.rs spawn_blocking + block_on 注记）：block_on 不要求 future Send，
+        // 只要求闭包 Send，future 类型被藏在闭包体内，断开类型环。
+        let ctx = Arc::clone(&ctx);
+        tokio::task::spawn_blocking(move || {
+            let handle = tokio::runtime::Handle::current();
+            handle.block_on(super::prompt::spawn_prompt(
+                ctx,
+                client_cx,
+                sid,
+                MessageContent::text(&text),
+                None,
+            ));
+        });
+    }
 }

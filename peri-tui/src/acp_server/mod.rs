@@ -32,7 +32,8 @@ mod requests;
 
 pub(crate) use notify::{extract_session_id, handle_notification, send_session_info_update};
 pub(crate) use queue::{
-    QueueItem, SessionQueue, SessionQueueStore, queue_dir, send_queue_update, snapshot_json,
+    QueueItem, SessionQueue, SessionQueueStore, decide_advance, queue_dir, send_queue_update,
+    snapshot_json,
 };
 pub(crate) use prompt::run_prompt;
 pub(crate) use requests::handle_request;

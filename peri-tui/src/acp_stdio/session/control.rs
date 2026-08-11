@@ -1,13 +1,14 @@
 //! 会话控制：list / cancel / close / delete / rename。
 
 use agent_client_protocol::{
-    Client, ConnectionTo, Error, Handled, Responder, UntypedMessage,
+    Client, ConnectionTo, Error, Handled, JsonRpcNotification, Responder, UntypedMessage,
     schema::v1::{
         ListSessionsRequest, ListSessionsResponse, SessionId, SessionInfoUpdate,
         SessionNotification, SessionUpdate,
     },
 };
 
+use crate::acp_server::{QueueItem, SessionQueue, snapshot_json};
 use super::super::context::StdioContext;
 
 /// session/list 核心逻辑
@@ -91,6 +92,9 @@ pub(crate) async fn handle_delete(
         .await
         .map_err(|e| Error::internal_error().data(format!("Failed to delete session: {e}")))?;
     tracing::info!(session_id = %session_id, "Session deleted from store");
+
+    // 同步删除会话队列（内存 + 磁盘），与 web 端 session/delete 清理一致。
+    ctx.queues.delete(&session_id).await;
 
     let _ = responder.respond(serde_json::json!({ "deleted": true, "sessionId": session_id }));
     Ok(Handled::Yes)
@@ -313,4 +317,187 @@ pub(crate) async fn handle_rename(
     tracing::info!(session_id = %session_id, title = %title, "Session renamed");
     let _ = responder.respond(serde_json::json!({ "sessionId": session_id, "title": title }));
     Ok(Handled::Yes)
+}
+
+/// 自定义 `queue/update` 通知（derive 宏实现 JsonRpcNotification）。
+///
+/// 字段序列化名须与前端契约一致（camelCase `sessionId`）——用 `#[serde(rename)]`
+/// 而非驼峰字段名，避免 `non_snake_case` 告警。
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize, JsonRpcNotification)]
+#[notification(method = "queue/update")]
+pub(super) struct QueueUpdateNotification {
+    #[serde(rename = "sessionId")]
+    pub session_id: String,
+    pub active: Vec<QueueItem>,
+    pub suspend: Vec<QueueItem>,
+    pub running: Option<String>,
+}
+
+/// 发送 queue/update 通知（stdio 侧经 ConnectionTo 广播）。
+pub(super) fn send_queue_update(
+    cx: &ConnectionTo<Client>,
+    session_id: &str,
+    q: &SessionQueue,
+) {
+    let notif = QueueUpdateNotification {
+        session_id: session_id.to_string(),
+        active: q.active.clone(),
+        suspend: q.suspend.clone(),
+        running: q.running.clone(),
+    };
+    let _ = cx.send_notification(notif);
+}
+
+/// queue/get：返回完整队列快照。
+pub(crate) async fn handle_queue_get(
+    ctx: &StdioContext,
+    req: UntypedMessage,
+    responder: Responder<serde_json::Value>,
+) -> Result<Handled<(UntypedMessage, Responder<serde_json::Value>)>, Error> {
+    if req.method() != "queue/get" {
+        return Ok(Handled::No { message: (req, responder), retry: false });
+    }
+    let session_id = req.params().get("sessionId").and_then(|v| v.as_str())
+        .ok_or_else(|| Error::invalid_request().data("missing sessionId"))?;
+    let q = ctx.queues.get(session_id).await;
+    let _ = responder.respond(snapshot_json(&q));
+    Ok(Handled::Yes)
+}
+
+/// queue/add：入队到 active/suspend。
+pub(crate) async fn handle_queue_add(
+    ctx: &StdioContext,
+    req: UntypedMessage,
+    responder: Responder<serde_json::Value>,
+    cx: ConnectionTo<Client>,
+) -> Result<Handled<(UntypedMessage, Responder<serde_json::Value>)>, Error> {
+    if req.method() != "queue/add" {
+        return Ok(Handled::No { message: (req, responder), retry: false });
+    }
+    let p = req.params();
+    let session_id = p.get("sessionId").and_then(|v| v.as_str())
+        .ok_or_else(|| Error::invalid_request().data("missing sessionId"))?;
+    let text = p.get("text").and_then(|v| v.as_str())
+        .ok_or_else(|| Error::invalid_request().data("missing text"))?;
+    let to = p.get("to").and_then(|v| v.as_str()).unwrap_or("suspend");
+    if to != "active" && to != "suspend" {
+        return Err(Error::invalid_request().data("invalid `to` (expected active|suspend)"));
+    }
+    let q = ctx.queues.update(session_id, |q| {
+        let item = QueueItem::new(text);
+        if to == "active" { q.active.push(item); } else { q.suspend.push(item); }
+    }).await;
+    send_queue_update(&cx, session_id, &q);
+    let _ = responder.respond(snapshot_json(&q));
+    Ok(Handled::Yes)
+}
+
+/// queue/move：跨列表移动 / 列表内重排。
+pub(crate) async fn handle_queue_move(
+    ctx: &StdioContext,
+    req: UntypedMessage,
+    responder: Responder<serde_json::Value>,
+    cx: ConnectionTo<Client>,
+) -> Result<Handled<(UntypedMessage, Responder<serde_json::Value>)>, Error> {
+    if req.method() != "queue/move" {
+        return Ok(Handled::No { message: (req, responder), retry: false });
+    }
+    let p = req.params();
+    let session_id = p.get("sessionId").and_then(|v| v.as_str())
+        .ok_or_else(|| Error::invalid_request().data("missing sessionId"))?;
+    let item_id = p.get("itemId").and_then(|v| v.as_str())
+        .ok_or_else(|| Error::invalid_request().data("missing itemId"))?;
+    let to = p.get("to").and_then(|v| v.as_str())
+        .ok_or_else(|| Error::invalid_request().data("missing to"))?;
+    if to != "active" && to != "suspend" {
+        return Err(Error::invalid_request().data("invalid `to` (expected active|suspend)"));
+    }
+    let index = p.get("index").and_then(|v| v.as_u64()).map(|i| i as usize);
+    let q = ctx.queues.update(session_id, |q| {
+        let mut item = None;
+        for list in [&mut q.active, &mut q.suspend] {
+            if let Some(pos) = list.iter().position(|i| i.id == item_id) {
+                item = Some(list.remove(pos));
+                break;
+            }
+        }
+        if let Some(item) = item {
+            let target = if to == "active" { &mut q.active } else { &mut q.suspend };
+            let idx = index.unwrap_or(target.len()).min(target.len());
+            target.insert(idx, item);
+        }
+    }).await;
+    let exists = {
+        let cur = ctx.queues.get(session_id).await;
+        cur.active.iter().chain(&cur.suspend).any(|i| i.id == item_id)
+    };
+    if !exists {
+        return Err(Error::invalid_request().data("queue item not found"));
+    }
+    send_queue_update(&cx, session_id, &q);
+    let _ = responder.respond(snapshot_json(&q));
+    Ok(Handled::Yes)
+}
+
+/// queue/remove：删除条目。
+pub(crate) async fn handle_queue_remove(
+    ctx: &StdioContext,
+    req: UntypedMessage,
+    responder: Responder<serde_json::Value>,
+    cx: ConnectionTo<Client>,
+) -> Result<Handled<(UntypedMessage, Responder<serde_json::Value>)>, Error> {
+    if req.method() != "queue/remove" {
+        return Ok(Handled::No { message: (req, responder), retry: false });
+    }
+    let p = req.params();
+    let session_id = p.get("sessionId").and_then(|v| v.as_str())
+        .ok_or_else(|| Error::invalid_request().data("missing sessionId"))?;
+    let item_id = p.get("itemId").and_then(|v| v.as_str())
+        .ok_or_else(|| Error::invalid_request().data("missing itemId"))?;
+    let q = ctx.queues.update(session_id, |q| {
+        q.active.retain(|i| i.id != item_id);
+        q.suspend.retain(|i| i.id != item_id);
+    }).await;
+    send_queue_update(&cx, session_id, &q);
+    let _ = responder.respond(snapshot_json(&q));
+    Ok(Handled::Yes)
+}
+
+/// queue/clear：清空指定列表。
+pub(crate) async fn handle_queue_clear(
+    ctx: &StdioContext,
+    req: UntypedMessage,
+    responder: Responder<serde_json::Value>,
+    cx: ConnectionTo<Client>,
+) -> Result<Handled<(UntypedMessage, Responder<serde_json::Value>)>, Error> {
+    if req.method() != "queue/clear" {
+        return Ok(Handled::No { message: (req, responder), retry: false });
+    }
+    let p = req.params();
+    let session_id = p.get("sessionId").and_then(|v| v.as_str())
+        .ok_or_else(|| Error::invalid_request().data("missing sessionId"))?;
+    let list = p.get("list").and_then(|v| v.as_str()).unwrap_or("suspend");
+    if list != "active" && list != "suspend" {
+        return Err(Error::invalid_request().data("invalid `list` (expected active|suspend)"));
+    }
+    let q = ctx.queues.update(session_id, |q| {
+        if list == "active" { q.active.clear(); } else { q.suspend.clear(); }
+    }).await;
+    send_queue_update(&cx, session_id, &q);
+    let _ = responder.respond(snapshot_json(&q));
+    Ok(Handled::Yes)
+}
+
+/// queue/run：stdio 侧不支持服务端自发 prompt。客户端应自行
+/// `queue/get` 取 active 首条 + `session/prompt` 手动执行（首条后由 drain 续跑）。
+pub(crate) async fn handle_queue_run(
+    _ctx: &StdioContext,
+    req: UntypedMessage,
+    responder: Responder<serde_json::Value>,
+) -> Result<Handled<(UntypedMessage, Responder<serde_json::Value>)>, Error> {
+    if req.method() != "queue/run" {
+        return Ok(Handled::No { message: (req, responder), retry: false });
+    }
+    Err(Error::invalid_request()
+        .data("queue/run requires an in-process ACP connection (peri web --client)"))
 }

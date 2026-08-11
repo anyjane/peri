@@ -300,6 +300,49 @@ pub async fn run_acp_stdio(cwd: String) -> anyhow::Result<()> {
             },
             agent_client_protocol::on_receive_request!(),
         )
+        // ── queue/* (custom extension：任务队列，双端注册纪律) ──
+        .on_receive_request(
+            { let ctx = ctx_clone.clone();
+              async move |req: agent_client_protocol::UntypedMessage, responder, _cx: ConnectionTo<Client>| {
+                session::control::handle_queue_get(&ctx, req, responder).await
+            } },
+            agent_client_protocol::on_receive_request!(),
+        )
+        .on_receive_request(
+            { let ctx = ctx_clone.clone();
+              async move |req: agent_client_protocol::UntypedMessage, responder, cx: ConnectionTo<Client>| {
+                session::control::handle_queue_add(&ctx, req, responder, cx).await
+            } },
+            agent_client_protocol::on_receive_request!(),
+        )
+        .on_receive_request(
+            { let ctx = ctx_clone.clone();
+              async move |req: agent_client_protocol::UntypedMessage, responder, cx: ConnectionTo<Client>| {
+                session::control::handle_queue_move(&ctx, req, responder, cx).await
+            } },
+            agent_client_protocol::on_receive_request!(),
+        )
+        .on_receive_request(
+            { let ctx = ctx_clone.clone();
+              async move |req: agent_client_protocol::UntypedMessage, responder, cx: ConnectionTo<Client>| {
+                session::control::handle_queue_remove(&ctx, req, responder, cx).await
+            } },
+            agent_client_protocol::on_receive_request!(),
+        )
+        .on_receive_request(
+            { let ctx = ctx_clone.clone();
+              async move |req: agent_client_protocol::UntypedMessage, responder, cx: ConnectionTo<Client>| {
+                session::control::handle_queue_clear(&ctx, req, responder, cx).await
+            } },
+            agent_client_protocol::on_receive_request!(),
+        )
+        .on_receive_request(
+            { let ctx = ctx_clone.clone();
+              async move |req: agent_client_protocol::UntypedMessage, responder, _cx: ConnectionTo<Client>| {
+                session::control::handle_queue_run(&ctx, req, responder).await
+            } },
+            agent_client_protocol::on_receive_request!(),
+        )
         .connect_to(Stdio::new().with_debug(transport::cancel_debug_hook(ctx_clone.clone())))
         .await
         .map_err(|e| anyhow::anyhow!("ACP error: {e}"))

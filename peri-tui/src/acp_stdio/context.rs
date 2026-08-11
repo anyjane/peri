@@ -22,6 +22,7 @@ use peri_middlewares::hooks::RegisteredHook;
 use peri_middlewares::mcp::McpClientPool;
 use peri_middlewares::prelude::SharedPermissionMode;
 use peri_middlewares::tool_search::ToolSearchIndex;
+use crate::acp_server::SessionQueueStore;
 use crate::app::agent::LlmProvider;
 use crate::config::PeriConfig;
 
@@ -66,6 +67,9 @@ pub(super) struct StdioContext {
     /// 注册/注销与 goal_state 通过 SessionManager 中的 AcpSession 记录管理，
     /// 保证 `execute_prompt` 接收 `Some(session_manager)` 时 cascade cancel 生效。
     pub(super) session_manager: peri_acp::session::SessionManager,
+    /// 会话任务队列存储（进程级共享；与 web 端 `AcpServerConfig.queue_store` 同构，
+    /// stdio 侧 queue/* 方法与 drain 均基于此实现双端注册纪律）。
+    pub(super) queues: Arc<SessionQueueStore>,
 }
 
 /// Stdio 模式下的简化 Broker：直接 approve 所有权限请求，questions 返回空答案。

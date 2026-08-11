@@ -11,6 +11,7 @@ use peri_middlewares::hooks::RegisteredHook;
 use peri_middlewares::mcp::{McpClientPool, McpInitStatus};
 use peri_middlewares::prelude::{PermissionMode, SharedPermissionMode};
 use peri_middlewares::tool_search::ToolSearchIndex;
+use crate::acp_server::SessionQueueStore;
 use crate::app::agent::LlmProvider;
 
 use super::context::StdioContext;
@@ -168,5 +169,6 @@ pub(super) async fn init_stdio_context(cwd: String) -> anyhow::Result<Arc<StdioC
         thread_store,
         langfuse_session,
         session_manager,
+        queues: Arc::new(SessionQueueStore::new(crate::acp_server::queue_dir())),
     }))
 }
