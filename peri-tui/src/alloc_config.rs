@@ -1,6 +1,8 @@
 //! Allocator tuning for high-churn workloads.
 //!
 //! Using jemalloc with aggressive decay for better fragmentation handling on macOS.
+//! jemalloc 在 Windows 与 musl 目标上不可用（musl 上 tikv-jemalloc-sys 无法编译），
+//! 这些平台回退到系统分配器，stats 查询返回 None（见下方 stub 段）。
 //!
 //! Public API:
 //! - `init_alloc_conf()` — set env vars before allocator init
@@ -37,7 +39,7 @@ pub struct JemallocBreakdown {
 }
 
 /// Set allocator environment variables before initialization.
-#[cfg(not(target_os = "windows"))]
+#[cfg(all(not(target_os = "windows"), not(target_env = "musl")))]
 pub fn init_alloc_conf() {
     if std::env::var("MALLOC_CONF").is_err() {
         unsafe {
@@ -49,11 +51,11 @@ pub fn init_alloc_conf() {
     }
 }
 
-#[cfg(target_os = "windows")]
+#[cfg(any(target_os = "windows", target_env = "musl"))]
 pub fn init_alloc_conf() {}
 
 /// Force jemalloc to aggressively reclaim freed memory.
-#[cfg(not(target_os = "windows"))]
+#[cfg(all(not(target_os = "windows"), not(target_env = "musl")))]
 pub fn alloc_collect() {
     let _ = tikv_jemalloc_ctl::epoch::advance();
     // Purge each arena
@@ -76,17 +78,17 @@ pub fn alloc_collect() {
     let _ = tikv_jemalloc_ctl::epoch::advance();
 }
 
-#[cfg(target_os = "windows")]
+#[cfg(any(target_os = "windows", target_env = "musl"))]
 pub fn alloc_collect() {}
 
 /// Advance jemalloc epoch to refresh cached stats.
-#[cfg(not(target_os = "windows"))]
+#[cfg(all(not(target_os = "windows"), not(target_env = "musl")))]
 fn advance_epoch() {
     let _ = tikv_jemalloc_ctl::epoch::advance();
 }
 
 /// Query RSS + jemalloc allocated bytes.
-#[cfg(not(target_os = "windows"))]
+#[cfg(all(not(target_os = "windows"), not(target_env = "musl")))]
 pub fn query_stats() -> Option<AllocStats> {
     advance_epoch();
     use sysinfo::{ProcessesToUpdate, System};
@@ -103,7 +105,7 @@ pub fn query_stats() -> Option<AllocStats> {
 }
 
 /// Query jemalloc detailed breakdown.
-#[cfg(not(target_os = "windows"))]
+#[cfg(all(not(target_os = "windows"), not(target_env = "musl")))]
 pub fn query_breakdown() -> Option<JemallocBreakdown> {
     advance_epoch();
     Some(JemallocBreakdown {
@@ -117,7 +119,7 @@ pub fn query_breakdown() -> Option<JemallocBreakdown> {
 }
 
 /// Print jemalloc full stats to stderr via tracing.
-#[cfg(not(target_os = "windows"))]
+#[cfg(all(not(target_os = "windows"), not(target_env = "musl")))]
 pub fn dump_stats() {
     let mut buf = Vec::new();
     let _ = tikv_jemalloc_ctl::stats_print::stats_print(&mut buf, Default::default());
@@ -129,7 +131,7 @@ pub fn dump_stats() {
 }
 
 /// 通过 sysinfo 获取 OS 级 RSS（MB）。
-/// 公共函数，供 gc.rs 和 thread_ops.rs 复用。
+/// 不依赖 jemalloc，Windows 之外的平台（含 musl）均可用。
 #[cfg(not(target_os = "windows"))]
 pub fn os_rss_mb() -> Option<u64> {
     use sysinfo::{ProcessesToUpdate, System};
@@ -139,17 +141,17 @@ pub fn os_rss_mb() -> Option<u64> {
     sys.process(pid).map(|p| p.memory() / 1024) // KB → MB
 }
 
-// ── Windows stubs ──────────────────────────────────────────────────────────
+// ── Windows / musl stubs（无 jemalloc，回退系统分配器）────────────────────
 
-#[cfg(target_os = "windows")]
+#[cfg(any(target_os = "windows", target_env = "musl"))]
 pub fn query_stats() -> Option<AllocStats> {
     None
 }
-#[cfg(target_os = "windows")]
+#[cfg(any(target_os = "windows", target_env = "musl"))]
 pub fn query_breakdown() -> Option<JemallocBreakdown> {
     None
 }
-#[cfg(target_os = "windows")]
+#[cfg(any(target_os = "windows", target_env = "musl"))]
 pub fn dump_stats() {}
 #[cfg(target_os = "windows")]
 pub fn os_rss_mb() -> Option<u64> {

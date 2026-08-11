@@ -71,6 +71,8 @@ uuid = { version = "1", features = ["v4", "v7", "serde"] }
 parking_lot = "0.12"
 dirs-next = "2"
 url = "2"
+# sqlx 0.8 的 `sqlite` feature 默认即启用 libsqlite3-sys/bundled（源码编译，
+# 静态链接，无系统库依赖）；`sqlite-unbundled` 才是切换系统 sqlite 的 opt-out。
 sqlx = { version = "0.8", features = ["runtime-tokio", "sqlite"] }
 sysinfo = "0.39"
 lsp-types = "0.97"

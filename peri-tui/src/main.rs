@@ -6,7 +6,8 @@ use anyhow::Result;
 use clap::{Parser, Subcommand};
 use peri_tui::acp_stdio::run_acp_stdio;
 
-#[cfg(not(target_os = "windows"))]
+// jemalloc 无法在 musl 上编译，musl 静态构建使用系统分配器（见 alloc_config.rs）。
+#[cfg(all(not(target_os = "windows"), not(target_env = "musl")))]
 #[global_allocator]
 static GLOBAL: tikv_jemallocator::Jemalloc = tikv_jemallocator::Jemalloc;
 

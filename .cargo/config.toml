@@ -3,7 +3,7 @@ linker = "arm-linux-gnueabihf-gcc"
 ar = "arm-linux-gnueabihf-ar"
 # Point to the Linaro toolchain sysroot
 # CARGO_CFG_* are set via environment variables
-
-[build]
-# Disable cross-compile warnings as errors
+# 仅对 ARM32 gnu 目标禁用静态 CRT（该目标默认开 crt-static 会引入 sysroot 依赖）。
+# 注意：此 flag 不能放在 [build] 全局——musl 目标依赖默认的 +crt-static 才能
+# 产出完全静态的可执行文件，全局 -crt-static 会使其变为动态链接。
 rustflags = ["-C", "target-feature=-crt-static"]
