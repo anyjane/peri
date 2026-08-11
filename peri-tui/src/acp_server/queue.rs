@@ -10,6 +10,10 @@ use std::sync::Arc;
 use serde::{Deserialize, Serialize};
 use tokio::sync::Mutex;
 
+use super::{AcpServerConfig, SessionRegistry, spawn_prompt_task};
+use peri_acp::transport::AcpTransport;
+use peri_acp::transport::types::AcpError;
+
 /// 队列条目（任务描述）。
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct QueueItem {
@@ -121,6 +125,90 @@ impl SessionQueueStore {
         tokio::fs::write(&tmp, bytes).await?;
         tokio::fs::rename(tmp, path).await
     }
+}
+
+/// 纯函数 drain 决策：返回需要执行的下一条任务 text（None = 不排空）。
+///
+/// - `EndTurn` + ok：running 项执行成功 → 移除；active 非空 → 取第一个标记 running 并返回。
+/// - `Cancelled` / 出错：running 项去标记留在 active，不排空（agent 空闲）。
+pub fn decide_advance(stop_reason: &str, result_ok: bool, q: &mut SessionQueue) -> Option<String> {
+    let completed = result_ok && stop_reason == "EndTurn";
+    // 移除/去标记 running 项
+    if let Some(running_id) = q.running.take() {
+        if completed {
+            q.active.retain(|i| i.id != running_id);
+        }
+    }
+    if !completed {
+        return None;
+    }
+    if q.active.is_empty() {
+        return None;
+    }
+    let next = q.active.remove(0);
+    q.running = Some(next.id.clone());
+    Some(next.text)
+}
+
+/// 进程内 drain：prompt 任务结束后调用。按 `decide_advance` 更新队列并广播
+/// `queue/update`；若需要排空则经 `spawn_prompt_task` 启动下一条。
+pub async fn maybe_advance(
+    cfg: &AcpServerConfig,
+    registry: &SessionRegistry,
+    transport: &Arc<dyn AcpTransport>,
+    session_id: &str,
+    result: &Result<serde_json::Value, AcpError>,
+) {
+    let (stop_reason, ok) = match result {
+        Ok(v) => (
+            v.get("stopReason").and_then(|s| s.as_str()).unwrap_or("EndTurn").to_string(),
+            true,
+        ),
+        Err(_) => ("error".to_string(), false),
+    };
+    let next = {
+        let store = cfg.queue_store.clone();
+        let mut q = store.get(session_id).await;
+        let next = decide_advance(&stop_reason, ok, &mut q);
+        // 变更（移除/去标记）仅在有 running 时发生；始终以 update 回写保证一致
+        let q2 = store.update(session_id, |cur| { *cur = q.clone(); }).await;
+        send_queue_update(transport.as_ref(), session_id, &q2).await;
+        next
+    };
+    if let Some(text) = next {
+        let params = serde_json::json!({
+            "sessionId": session_id,
+            "message": { "content": text },
+        });
+        // spawn_prompt_task 的 future 类型与当前 drain 调用链形成递归（其内部
+        // tokio::spawn 的 Send 检查依赖本函数，本函数又 await 它），直接 await 无法
+        // 满足 Send。改用 spawn_blocking + block_on 断开 Send 依赖：block_on 不要求
+        // future: Send，只要求闭包（cfg/registry/transport 均为 Send）Send。行为不变：
+        // spawn_prompt_task 仅做池提取 + 锁获取后即 tokio::spawn 返回，blocking 线程
+        // 立即释放，run_prompt 仍在运行时调度。
+        let cfg = cfg.clone();
+        let registry = registry.clone();
+        let transport = Arc::clone(transport);
+        tokio::task::spawn_blocking(move || {
+            let handle = tokio::runtime::Handle::current();
+            handle.block_on(spawn_prompt_task(&cfg, &registry, transport, params, None));
+        });
+    }
+}
+
+/// 广播 `queue/update` 通知（供 requests.rs 复用）。
+pub async fn send_queue_update(
+    transport: &dyn AcpTransport,
+    session_id: &str,
+    q: &SessionQueue,
+) {
+    let payload = serde_json::json!({
+        "sessionId": session_id,
+        "active": q.active,
+        "suspend": q.suspend,
+        "running": q.running,
+    });
+    let _ = transport.send_notification("queue/update", payload).await;
 }
 
 #[cfg(test)]

@@ -31,7 +31,9 @@ mod queue;
 mod requests;
 
 pub(crate) use notify::{extract_session_id, handle_notification, send_session_info_update};
-pub(crate) use queue::{QueueItem, SessionQueue, SessionQueueStore, queue_dir, snapshot_json};
+pub(crate) use queue::{
+    QueueItem, SessionQueue, SessionQueueStore, queue_dir, send_queue_update, snapshot_json,
+};
 pub(crate) use prompt::run_prompt;
 pub(crate) use requests::handle_request;
 
@@ -151,14 +153,15 @@ impl SessionRegistry {
 
 /// 为某会话 spawn 一条 prompt 执行任务：提取 AgentPool → 取 per-session 串行锁 →
 /// `tokio::spawn(run_prompt → 恢复 pool → prediction → 队列 drain)`。
-/// 供 `session/prompt` 分发、`queue/run` 与自动排空复用。任务完成后经
-/// `transport.send_response(id, result)` 回包，并推送 `session/update`。
+/// 供 `session/prompt` 分发、`queue/run` 与自动排空复用。`id` 为 `Some` 时任务完成
+/// 后经 `transport.send_response(id, result)` 回包（`session/prompt`/`queue/run`）；
+/// 自动排空无客户端请求，传 `None`。随后推送 `session/update`。
 async fn spawn_prompt_task(
     cfg: &AcpServerConfig,
     registry: &SessionRegistry,
     transport: Arc<dyn peri_acp::transport::AcpTransport>,
     params: serde_json::Value,
-    id: RequestId,
+    id: Option<RequestId>,
 ) {
     let sessions = registry.sessions.clone();
     let prompt_locks = registry.prompt_locks.clone();
@@ -189,6 +192,9 @@ async fn spawn_prompt_task(
     };
 
     let cfg = cfg.clone();
+    // 自动排空需在任务内再次 spawn 下一条 prompt（maybe_advance → spawn_prompt_task），
+    // 因此把 registry 以所有权克隆进 async 块（&registry 非 'static，无法直接捕获）。
+    let registry = registry.clone();
     let pred_caps_registry = cfg.session_manager.caps_registry();
     tokio::spawn(async move {
         // Serialize prompts per session: wait for any in-flight prompt to finish
@@ -226,7 +232,11 @@ async fn spawn_prompt_task(
             }
         }
 
-        // 队列自动排空挂接点：Task 5 在此插入 maybe_advance 调用。
+        // ── 队列自动排空：EndTurn 成功 → 取 active 下一个；取消/出错 → 保留不排空 ──
+        crate::acp_server::queue::maybe_advance(
+            &cfg, &registry, &transport, &prompt_session_id, &result,
+        )
+        .await;
 
         // Prediction: agent 成功完成后发起预测输入请求
         if result.is_ok() {
@@ -386,7 +396,9 @@ async fn spawn_prompt_task(
             });
         }
 
-        let _ = transport.send_response(id, result).await;
+        if let Some(id) = id {
+            let _ = transport.send_response(id, result).await;
+        }
         if !prompt_session_id.is_empty() {
             send_session_info_update(transport.as_ref(), &prompt_session_id).await;
         }
@@ -426,16 +438,73 @@ pub async fn run_acp_server(
                 if method == "session/prompt" {
                     // Spawn long-running prompt execution so the server loop
                     // continues processing session/cancel notifications.
-                    spawn_prompt_task(&cfg, &registry, Arc::clone(&transport), params.clone(), id)
+                    spawn_prompt_task(&cfg, &registry, Arc::clone(&transport), params.clone(), Some(id))
                         .await;
                 } else if method == "queue/run" {
-                    // （Task 5 实现，本任务先留占位）
+                    // 手动触发排空：空闲（无在途）且 active 非空 → 标记第一个 active 为
+                    // running（条目保留在 active，turn 完成后由 decide_advance 移除/续跑）。
+                    let sid = extract_session_id(&params, "").to_string();
+                    if sid.is_empty() {
+                        let _ = transport
+                            .send_response(
+                                id,
+                                Err(AcpError::new(-32602, "missing sessionId")),
+                            )
+                            .await;
+                        continue;
+                    }
+                    let store = cfg.queue_store.clone();
+                    let (started, running_id) = {
+                        let q = store.get(&sid).await;
+                        if q.running.is_some() {
+                            (false, None) // 已有在途任务（prompt 正在跑），不重复启动
+                        } else if let Some(first) = q.active.first() {
+                            let first_id = first.id.clone();
+                            let q2 =
+                                store.update(&sid, |cur| cur.running = Some(first_id.clone()))
+                                    .await;
+                            (true, Some(first_id))
+                        } else {
+                            (false, None) // active 空
+                        }
+                    };
+                    if started {
+                        // running 条目此刻仍在 active 中（一致性：仅 turn 结束时移除）
+                        let q = store.get(&sid).await;
+                        let text = q
+                            .active
+                            .iter()
+                            .find(|i| Some(&i.id) == q.running.as_ref())
+                            .map(|i| i.text.clone())
+                            .unwrap_or_default();
+                        if !text.is_empty() {
+                            let params = serde_json::json!({
+                                "sessionId": sid,
+                                "message": { "content": text },
+                            });
+                            spawn_prompt_task(
+                                &cfg,
+                                &registry,
+                                Arc::clone(&transport),
+                                params,
+                                Some(id.clone()),
+                            )
+                            .await;
+                        }
+                    }
+                    let q = store.get(&sid).await;
                     let _ = transport
                         .send_response(
                             id,
-                            Err(AcpError::new(-32601, "queue/run: not implemented yet")),
+                            Ok(serde_json::json!({
+                                "started": started,
+                                "active": q.active,
+                                "suspend": q.suspend,
+                                "running": q.running,
+                            })),
                         )
                         .await;
+                    send_queue_update(transport.as_ref(), &sid, &q).await;
                 } else if method == "peri/shell" {
                     // Web 客户端 `!cmd` 本地 shell 执行。spawn 执行（最长 60s），
                     // 不阻塞 ACP 循环（session/cancel 等仍可处理）、不持有 sessions 锁、

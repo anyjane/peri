@@ -1,4 +1,50 @@
-use super::{QueueItem, SessionQueue, SessionQueueStore, queue_dir};
+use super::{QueueItem, SessionQueue, SessionQueueStore, decide_advance, queue_dir};
+
+fn q_with_running() -> SessionQueue {
+    let mut q = SessionQueue::default();
+    q.active = vec![
+        QueueItem { id: "r1".into(), text: "running".into(), created_at: 1 },
+        QueueItem { id: "a1".into(), text: "next".into(), created_at: 2 },
+    ];
+    q.running = Some("r1".into());
+    q
+}
+
+#[test]
+fn decide_advance_normal_completion_takes_next() {
+    let mut q = q_with_running();
+    let next = decide_advance("EndTurn", true, &mut q);
+    assert_eq!(next.as_deref(), Some("next"));
+    // running 项被移除，下一个被标记 running
+    assert!(!q.active.iter().any(|i| i.id == "r1"));
+    assert_eq!(q.running.as_deref(), Some("a1"));
+}
+
+#[test]
+fn decide_advance_cancelled_keeps_running_item_no_advance() {
+    let mut q = q_with_running();
+    let next = decide_advance("Cancelled", false, &mut q);
+    assert_eq!(next, None);
+    assert_eq!(q.running, None);                     // 去标记
+    assert!(q.active.iter().any(|i| i.id == "r1"));  // 保留在 active
+}
+
+#[test]
+fn decide_advance_error_keeps_running_item_no_advance() {
+    let mut q = q_with_running();
+    let next = decide_advance("EndTurn", false, &mut q);
+    assert_eq!(next, None);
+    assert_eq!(q.running, None);
+    assert!(q.active.iter().any(|i| i.id == "r1"));
+}
+
+#[test]
+fn decide_advance_empty_active_no_advance() {
+    let mut q = SessionQueue::default();
+    q.running = Some("r1".into());
+    let next = decide_advance("EndTurn", true, &mut q);
+    assert_eq!(next, None);
+}
 
 fn tmp_dir() -> std::path::PathBuf {
     std::env::temp_dir().join(format!("peri-queue-test-{}", std::process::id()))

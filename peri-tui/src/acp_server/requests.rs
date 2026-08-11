@@ -86,20 +86,6 @@ fn queue_snapshot(q: &super::queue::SessionQueue) -> Value {
     super::queue::snapshot_json(q)
 }
 
-async fn notify_queue_update(
-    transport: &dyn peri_acp::transport::AcpTransport,
-    session_id: &str,
-    q: &super::queue::SessionQueue,
-) {
-    let payload = serde_json::json!({
-        "sessionId": session_id,
-        "active": q.active,
-        "suspend": q.suspend,
-        "running": q.running,
-    });
-    let _ = transport.send_notification("queue/update", payload).await;
-}
-
 pub(crate) async fn handle_request(
     method: &str,
     params: &Value,
@@ -665,7 +651,7 @@ pub(crate) async fn handle_request(
                 let item = super::queue::QueueItem::new(text);
                 if to == "active" { q.active.push(item); } else { q.suspend.push(item); }
             }).await;
-            notify_queue_update(transport.as_ref(), sid, &q).await;
+            crate::acp_server::queue::send_queue_update(transport.as_ref(), sid, &q).await;
             Ok(queue_snapshot(&q))
         }
         "queue/move" => {
@@ -700,7 +686,7 @@ pub(crate) async fn handle_request(
             if !exists {
                 return Err(AcpError::new(-32602, "queue item not found"));
             }
-            notify_queue_update(transport.as_ref(), sid, &q).await;
+            crate::acp_server::queue::send_queue_update(transport.as_ref(), sid, &q).await;
             Ok(queue_snapshot(&q))
         }
         "queue/remove" => {
@@ -712,7 +698,7 @@ pub(crate) async fn handle_request(
                 q.active.retain(|i| i.id != item_id);
                 q.suspend.retain(|i| i.id != item_id);
             }).await;
-            notify_queue_update(transport.as_ref(), sid, &q).await;
+            crate::acp_server::queue::send_queue_update(transport.as_ref(), sid, &q).await;
             Ok(queue_snapshot(&q))
         }
         "queue/clear" => {
@@ -725,7 +711,7 @@ pub(crate) async fn handle_request(
             let q = cfg.queue_store.update(sid, |q| {
                 if list == "active" { q.active.clear(); } else { q.suspend.clear(); }
             }).await;
-            notify_queue_update(transport.as_ref(), sid, &q).await;
+            crate::acp_server::queue::send_queue_update(transport.as_ref(), sid, &q).await;
             Ok(queue_snapshot(&q))
         }
 
