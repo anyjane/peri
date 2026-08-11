@@ -2927,10 +2927,7 @@
                     State.cancelRequested = false;
                 }
             }
-            // 本轮结束（成功/失败/已取消均视为空闲）；队列排空由服务端 drain 驱动，
-            // 不再本地续发（需求 7）。prompting 由服务端 running 标记派生：drain 可能在
-            // 响应返回前已启动（maybe_advance 先于 send_response 广播 queue/update
-            // running=Q1），此处不能无条件清零，否则排空期间停止/提交分流失效。
+            // 本轮结束：prompting 由队列 running 标记派生（drain 进行中保持忙碌，取消不影响队列）
             State.cancelRequested = false;
             State.prompting = !!State.queue.running;
             renderPromptState();
@@ -2992,6 +2989,8 @@
                 // prompting 无条件由服务端 running 标记派生（取代原来的跃迁判定）：
                 // 排空转回合（Some→Some）持续保持 prompting → 停止按钮 / 需求 7 提交
                 // 分流全程有效；运行结束（running→null，完成/取消）回空闲，队列保留。
+                // 无条件派生：若 running:null 广播恰在客户端 prompt 在途时到达，会短暂显示
+                // 空闲，prompt 尾部会再派生回来（可接受窗口）
                 State.prompting = !!running;
                 // 新任务运行：重臂停止按钮（清掉上一任务遗留的 cancelRequested，
                 // 如取消后点 "▶ 开始" 恢复排空的场景）
