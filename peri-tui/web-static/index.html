@@ -173,6 +173,30 @@
                不依赖 0 宽面板内的悬浮按钮——避免折叠后无法恢复。 */
             #btn-toggle-right { margin-left: 4px; }
             #right-body { flex: 1; overflow: hidden; display: flex; flex-direction: column; }
+            /* ── 任务队列面板（右栏下区）── */
+            #right-top { flex: 1; min-height: 0; display: flex; flex-direction: column; }
+            #queue-pane { flex: 0 0 auto; height: 220px; display: flex; flex-direction: column;
+                          border-top: 1px solid var(--border); min-height: 0; }
+            #queue-pane.collapsed { height: 34px; }
+            #queue-head { display: flex; align-items: center; gap: 6px; padding: 6px 10px;
+                          border-bottom: 1px solid var(--border); font-size: 12px; color: var(--dim); }
+            #queue-head .spacer { flex: 1; }
+            #queue-head .btn { font-size: 11px; padding: 1px 6px; }
+            #queue-running { padding: 4px 10px; font-size: 12px; color: var(--accent);
+                             border-bottom: 1px solid var(--border); white-space: nowrap;
+                             overflow: hidden; text-overflow: ellipsis; }
+            #queue-running .lbl { color: var(--dim); }
+            #queue-lists { flex: 1; min-height: 0; overflow-y: auto; padding: 4px 6px; }
+            .queue-list-title { font-size: 11px; color: var(--dim); margin: 6px 2px 2px; }
+            .queue-item { display: flex; align-items: center; gap: 6px; padding: 3px 6px; margin: 2px 0;
+                          background: var(--panel2); border: 1px solid var(--border); border-radius: 4px;
+                          font-size: 12px; cursor: grab; }
+            .queue-item.dragging { opacity: 0.5; }
+            .queue-item .qi-text { flex: 1; min-width: 0; white-space: nowrap; overflow: hidden;
+                                   text-overflow: ellipsis; }
+            .queue-item .qi-ops { display: flex; gap: 4px; flex-shrink: 0; }
+            .queue-item .qi-ops button { font-size: 11px; padding: 0 5px; }
+            #queue-pane .empty { color: var(--dim); font-size: 11px; padding: 2px 6px; }
             #files-pane { flex: 1; display: flex; flex-direction: column; min-height: 0; }
             #file-toolbar { display: flex; gap: 6px; margin: 8px; align-items: center; }
             #file-toolbar #file-search { flex: 1; min-width: 0; margin: 0; }
@@ -379,41 +403,54 @@
                     <button class="btn" id="btn-collapse-right" title="折叠/展开右栏">»</button>
                 </div>
                 <div id="right-body">
-                    <div id="files-pane">
-                        <div id="file-toolbar">
-                            <input type="text" id="file-search" placeholder="文件名搜索…" />
-                            <button class="btn" id="btn-refresh-files" title="刷新文件列表">↻</button>
+                    <div id="right-top">
+                        <div id="files-pane">
+                            <div id="file-toolbar">
+                                <input type="text" id="file-search" placeholder="文件名搜索…" />
+                                <button class="btn" id="btn-refresh-files" title="刷新文件列表">↻</button>
+                            </div>
+                            <div id="file-tree"></div>
                         </div>
-                        <div id="file-tree"></div>
+                        <div id="editor-pane">
+                            <div id="editor-head">
+                                <span id="editor-file"></span>
+                                <button class="btn" id="btn-copy-ref">复制引用</button>
+                                <button class="btn" id="btn-close-editor">关闭</button>
+                            </div>
+                            <div id="editor-content"></div>
+                        </div>
+                        <div id="changes-pane">
+                            <div id="changes-toolbar">
+                                <button class="btn" id="btn-refresh-changes" title="刷新变更列表">↻</button>
+                                <span id="changes-count"></span>
+                            </div>
+                            <div id="commit-bar">
+                                <input type="text" id="commit-msg" placeholder="Commit message（提交已暂存更改）"
+                                       title="输入提交信息，Enter 提交" />
+                                <button class="btn primary" id="btn-commit" title="提交已暂存更改">提交</button>
+                            </div>
+                            <div id="changes-list"></div>
+                        </div>
+                        <div id="diff-pane">
+                            <div id="diff-head">
+                                <span id="diff-file"></span>
+                                <span id="diff-acts"></span>
+                                <span id="diff-mode"></span>
+                                <button class="btn" id="btn-close-diff" title="返回变更列表">← 返回</button>
+                            </div>
+                            <div id="diff-content"></div>
+                        </div>
                     </div>
-                    <div id="editor-pane">
-                        <div id="editor-head">
-                            <span id="editor-file"></span>
-                            <button class="btn" id="btn-copy-ref">复制引用</button>
-                            <button class="btn" id="btn-close-editor">关闭</button>
+                    <div id="queue-pane">
+                        <div id="queue-head">
+                            <span>任务队列</span>
+                            <span id="queue-session" style="max-width:120px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap"></span>
+                            <span class="spacer"></span>
+                            <button class="btn" id="btn-queue-run" title="开始执行 ACTIVE 队列">▶ 开始</button>
+                            <button class="btn" id="btn-queue-collapse" title="折叠/展开">▾</button>
                         </div>
-                        <div id="editor-content"></div>
-                    </div>
-                    <div id="changes-pane">
-                        <div id="changes-toolbar">
-                            <button class="btn" id="btn-refresh-changes" title="刷新变更列表">↻</button>
-                            <span id="changes-count"></span>
-                        </div>
-                        <div id="commit-bar">
-                            <input type="text" id="commit-msg" placeholder="Commit message（提交已暂存更改）"
-                                   title="输入提交信息，Enter 提交" />
-                            <button class="btn primary" id="btn-commit" title="提交已暂存更改">提交</button>
-                        </div>
-                        <div id="changes-list"></div>
-                    </div>
-                    <div id="diff-pane">
-                        <div id="diff-head">
-                            <span id="diff-file"></span>
-                            <span id="diff-acts"></span>
-                            <span id="diff-mode"></span>
-                            <button class="btn" id="btn-close-diff" title="返回变更列表">← 返回</button>
-                        </div>
-                        <div id="diff-content"></div>
+                        <div id="queue-running" style="display:none"><span class="lbl">运行中</span> <span id="queue-running-text"></span></div>
+                        <div id="queue-lists"></div>
                     </div>
                 </div>
             </div>
@@ -861,6 +898,9 @@
             diffHeader: null,          // diff 元信息行（diff --git/index/---/+++ 等，逐字原文）
             diffHunks: [],             // [{header, lines[]}] —— 每个 @@ 块的原始行
             diffTruncated: false,      // diff 是否被截断（截断时禁用 hunk 操作）
+            // 任务队列（服务端持久化事实源；右栏下区面板）
+            queue: { active: [], suspend: [], running: null },
+            queueCollapsed: false,
         };
 
         // ═══════════════ 会话侧栏 ═══════════════
@@ -1124,6 +1164,7 @@
                     onConfigOptions(res.configOptions);
                     // 历史经 replay 通知回放，由消息处理器累积渲染
                     toast("已加载会话");
+                    await refreshQueue();
                 } catch (e) { toast("加载失败: " + (e && e.message)); }
                 renderSessionList();
             } finally {
@@ -2547,6 +2588,18 @@
                     showRightPane(tab.dataset.pane);
                 };
             });
+            // ── 任务队列面板（右栏下区）：开始/折叠按钮 ──
+            $("btn-queue-run").onclick = () => queueRun();
+            $("btn-queue-collapse").onclick = () => {
+                State.queueCollapsed = !State.queueCollapsed;
+                localStorage.setItem("peri.queueCollapsed", State.queueCollapsed ? "1" : "0");
+                $("queue-pane").classList.toggle("collapsed", State.queueCollapsed);
+                $("btn-queue-collapse").textContent = State.queueCollapsed ? "▸" : "▾";
+            };
+            // 初始折叠态
+            State.queueCollapsed = localStorage.getItem("peri.queueCollapsed") === "1";
+            $("queue-pane").classList.toggle("collapsed", State.queueCollapsed);
+            $("btn-queue-collapse").textContent = State.queueCollapsed ? "▸" : "▾";
         }
 
         // 判断当前是否有文本选中（文档级选区 + textarea/input 内选区）
@@ -2678,6 +2731,128 @@
             }
             input.setSelectionRange(input.value.length, input.value.length);
             updateCompletion(input.value, input.value.length);
+        }
+
+        // ── 任务队列面板（服务端持久化）──
+        async function refreshQueue() {
+            if (!State.currentId) { State.queue = { active: [], suspend: [], running: null }; renderQueuePanel(); return; }
+            try {
+                const r = await Acp.rpc("queue/get", { sessionId: State.currentId }, "queue/get");
+                State.queue = { active: r.active || [], suspend: r.suspend || [], running: r.running || null };
+            } catch (e) { State.queue = { active: [], suspend: [], running: null }; }
+            renderQueuePanel();
+        }
+
+        function renderQueuePanel() {
+            const q = $("queue-pane");
+            const running = State.queue.running;
+            // 运行中行
+            const runEl = $("queue-running");
+            const runText = $("queue-running-text");
+            if (running) {
+                const item = State.queue.active.find((i) => i.id === running);
+                runEl.style.display = "";
+                runText.textContent = item ? item.text : "…";
+            } else {
+                runEl.style.display = "none";
+                runText.textContent = "";
+            }
+            // 列表
+            const lists = $("queue-lists");
+            const activeItems = State.queue.active.map((i) => queueItemHtml(i, "active")).join("");
+            const suspendItems = State.queue.suspend.map((i) => queueItemHtml(i, "suspend")).join("");
+            lists.innerHTML =
+                `<div class="queue-list-title">ACTIVE（${State.queue.active.length}）</div>` +
+                `<div id="queue-list-active">${activeItems || `<div class="empty">（空）</div>`}</div>` +
+                `<div class="queue-list-title">SUSPEND（${State.queue.suspend.length}）</div>` +
+                `<div id="queue-list-suspend">${suspendItems || `<div class="empty">（空）</div>`}</div>`;
+            bindQueueListEvents();
+            // 开始按钮可用性
+            const btnRun = $("btn-queue-run");
+            btnRun.disabled = !!running || !State.queue.active.length;
+            // 会话指示
+            $("queue-session").textContent = State.currentId ? String(State.currentId).slice(0, 8) : "—";
+        }
+
+        function queueItemHtml(item, list) {
+            const t = String(item.text).replace(/\s+/g, " ").trim();
+            const label = t.length > 60 ? t.slice(0, 60) + "…" : t;
+            const other = list === "active" ? "suspend" : "active";
+            return `<div class="queue-item" draggable="true" data-id="${esc(item.id)}" data-list="${list}" title="${esc(item.text)}">
+                <span class="qi-text">${esc(label)}</span>
+                <span class="qi-ops"><button class="btn qi-move" title="移到${other === "active" ? "ACTIVE" : "SUSPEND"}">${other === "active" ? "▶" : "⏸"}</button>
+                <button class="btn qi-del" title="删除">×</button></span>
+            </div>`;
+        }
+
+        function bindQueueListEvents() {
+            document.querySelectorAll(".queue-item").forEach((el) => {
+                const id = el.dataset.id, from = el.dataset.list;
+                const moveBtn = el.querySelector(".qi-move");
+                if (moveBtn) moveBtn.onclick = () => queueMove(id, from === "active" ? "suspend" : "active", -1);
+                const delBtn = el.querySelector(".qi-del");
+                if (delBtn) delBtn.onclick = () => queueRemove(id);
+                // 拖拽（HTML5 DnD）
+                el.addEventListener("dragstart", (e) => {
+                    el.classList.add("dragging");
+                    e.dataTransfer.setData("text/plain", JSON.stringify({ id, from }));
+                    e.dataTransfer.effectAllowed = "move";
+                });
+                el.addEventListener("dragend", () => el.classList.remove("dragging"));
+            });
+            // 两个列表容器作 drop 目标
+            ["queue-list-active", "queue-list-suspend"].forEach((listId) => {
+                const box = $(listId);
+                if (!box) return;
+                box.addEventListener("dragover", (e) => { e.preventDefault(); e.dataTransfer.dropEffect = "move"; });
+                box.addEventListener("drop", (e) => {
+                    e.preventDefault();
+                    let data; try { data = JSON.parse(e.dataTransfer.getData("text/plain")); } catch { return; }
+                    const to = listId === "queue-list-active" ? "active" : "suspend";
+                    const index = dropIndex(box, e.clientY);
+                    queueMove(data.id, to, index);
+                });
+            });
+            // 拖拽把手样式：draggable 条目 hover 时显示
+        }
+
+        // drop 落点 index：按元素垂直中点与鼠标位置比较
+        function dropIndex(box, clientY) {
+            const els = box.querySelectorAll(".queue-item");
+            for (let i = 0; i < els.length; i++) {
+                const r = els[i].getBoundingClientRect();
+                if (clientY < r.top + r.height / 2) return i;
+            }
+            return els.length;
+        }
+
+        async function queueMove(itemId, to, index) {
+            if (!State.currentId) return;
+            try {
+                const r = await Acp.rpc("queue/move",
+                    { sessionId: State.currentId, itemId, to, index: index < 0 ? undefined : index },
+                    "queue/move");
+                State.queue = { active: r.active || [], suspend: r.suspend || [], running: r.running || null };
+            } catch (e) { toast("移动失败: " + (e && e.message)); }
+            renderQueuePanel();
+        }
+
+        async function queueRemove(itemId) {
+            if (!State.currentId) return;
+            try {
+                const r = await Acp.rpc("queue/remove", { sessionId: State.currentId, itemId }, "queue/remove");
+                State.queue = { active: r.active || [], suspend: r.suspend || [], running: r.running || null };
+            } catch (e) { toast("删除失败: " + (e && e.message)); }
+            renderQueuePanel();
+        }
+
+        async function queueRun() {
+            if (!State.currentId) return;
+            try {
+                const r = await Acp.rpc("queue/run", { sessionId: State.currentId }, "queue/run");
+                if (r.started) toast("开始执行队列");
+                else toast(r.active && r.active.length ? "队列已在运行" : "ACTIVE 列表为空");
+            } catch (e) { toast("启动失败: " + (e && e.message)); }
         }
 
         // 渲染排队列表（隐藏 / 标签 + 可移除的条目 + 清空）
@@ -2829,6 +3004,12 @@
             wireEvents();
             Acp.on("session/update", handleSessionUpdate);
             Acp.on("session/busy", onSessionBusy);
+            // 队列状态（服务端变更 / 自动排空进度）实时刷新
+            Acp.on("queue/update", (params) => {
+                if (!params || params.sessionId !== State.currentId) return;
+                State.queue = { active: params.active || [], suspend: params.suspend || [], running: params.running || null };
+                renderQueuePanel();
+            });
             // 服务端发起的交互请求：AskUser 问题与权限审批（此前未注册 → 静默丢弃 → 服务端 30s 超时）
             Acp.onRequest("session/request_permission", handleRequestPermission);
             Acp.onRequest("elicitation/create", handleElicitationCreate);
@@ -2846,6 +3027,7 @@
                 // 重连后 session/load 复用同一份会话状态并恢复消息视图。
                 if (State.currentId) {
                     await loadSession(State.currentId, State.currentCwd).catch(() => {});
+                    await refreshQueue().catch(() => {});
                 }
             };
             Acp.connect();
