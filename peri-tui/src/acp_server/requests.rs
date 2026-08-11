@@ -80,6 +80,26 @@ fn create_session_workflow_middleware(
     ))
 }
 
+// ── 会话任务队列（服务端持久化，详见 queue.rs）──
+
+fn queue_snapshot(q: &super::queue::SessionQueue) -> Value {
+    super::queue::snapshot_json(q)
+}
+
+async fn notify_queue_update(
+    transport: &dyn peri_acp::transport::AcpTransport,
+    session_id: &str,
+    q: &super::queue::SessionQueue,
+) {
+    let payload = serde_json::json!({
+        "sessionId": session_id,
+        "active": q.active,
+        "suspend": q.suspend,
+        "running": q.running,
+    });
+    let _ = transport.send_notification("queue/update", payload).await;
+}
+
 pub(crate) async fn handle_request(
     method: &str,
     params: &Value,
@@ -626,6 +646,89 @@ pub(crate) async fn handle_request(
                 .map_err(|e| AcpError::new(-32603, format!("Serialize failed: {e}")))
         }
 
+        "queue/get" => {
+            let sid = params.get("sessionId").and_then(|v| v.as_str())
+                .ok_or_else(|| AcpError::new(-32602, "missing sessionId"))?;
+            let q = cfg.queue_store.get(sid).await;
+            Ok(queue_snapshot(&q))
+        }
+        "queue/add" => {
+            let sid = params.get("sessionId").and_then(|v| v.as_str())
+                .ok_or_else(|| AcpError::new(-32602, "missing sessionId"))?;
+            let text = params.get("text").and_then(|v| v.as_str())
+                .ok_or_else(|| AcpError::new(-32602, "missing text"))?;
+            let to = params.get("to").and_then(|v| v.as_str()).unwrap_or("suspend");
+            if to != "active" && to != "suspend" {
+                return Err(AcpError::new(-32602, "invalid `to` (expected active|suspend)"));
+            }
+            let q = cfg.queue_store.update(sid, |q| {
+                let item = super::queue::QueueItem::new(text);
+                if to == "active" { q.active.push(item); } else { q.suspend.push(item); }
+            }).await;
+            notify_queue_update(transport.as_ref(), sid, &q).await;
+            Ok(queue_snapshot(&q))
+        }
+        "queue/move" => {
+            let sid = params.get("sessionId").and_then(|v| v.as_str())
+                .ok_or_else(|| AcpError::new(-32602, "missing sessionId"))?;
+            let item_id = params.get("itemId").and_then(|v| v.as_str())
+                .ok_or_else(|| AcpError::new(-32602, "missing itemId"))?;
+            let to = params.get("to").and_then(|v| v.as_str())
+                .ok_or_else(|| AcpError::new(-32602, "missing to"))?;
+            if to != "active" && to != "suspend" {
+                return Err(AcpError::new(-32602, "invalid `to` (expected active|suspend)"));
+            }
+            let index = params.get("index").and_then(|v| v.as_u64()).map(|i| i as usize);
+            let q = cfg.queue_store.update(sid, |q| {
+                // 从两列表任一处移除
+                let mut item = None;
+                for list in [&mut q.active, &mut q.suspend] {
+                    if let Some(pos) = list.iter().position(|i| i.id == item_id) {
+                        item = Some(list.remove(pos));
+                        break;
+                    }
+                }
+                if let Some(item) = item {
+                    let target = if to == "active" { &mut q.active } else { &mut q.suspend };
+                    let idx = index.unwrap_or(target.len()).min(target.len());
+                    target.insert(idx, item);
+                }
+            }).await;
+            // item 不存在时上面的 update 无副作用；单独检测
+            let exists = { let cur = cfg.queue_store.get(sid).await;
+                cur.active.iter().chain(&cur.suspend).any(|i| i.id == item_id) };
+            if !exists {
+                return Err(AcpError::new(-32602, "queue item not found"));
+            }
+            notify_queue_update(transport.as_ref(), sid, &q).await;
+            Ok(queue_snapshot(&q))
+        }
+        "queue/remove" => {
+            let sid = params.get("sessionId").and_then(|v| v.as_str())
+                .ok_or_else(|| AcpError::new(-32602, "missing sessionId"))?;
+            let item_id = params.get("itemId").and_then(|v| v.as_str())
+                .ok_or_else(|| AcpError::new(-32602, "missing itemId"))?;
+            let q = cfg.queue_store.update(sid, |q| {
+                q.active.retain(|i| i.id != item_id);
+                q.suspend.retain(|i| i.id != item_id);
+            }).await;
+            notify_queue_update(transport.as_ref(), sid, &q).await;
+            Ok(queue_snapshot(&q))
+        }
+        "queue/clear" => {
+            let sid = params.get("sessionId").and_then(|v| v.as_str())
+                .ok_or_else(|| AcpError::new(-32602, "missing sessionId"))?;
+            let list = params.get("list").and_then(|v| v.as_str()).unwrap_or("suspend");
+            if list != "active" && list != "suspend" {
+                return Err(AcpError::new(-32602, "invalid `list` (expected active|suspend)"));
+            }
+            let q = cfg.queue_store.update(sid, |q| {
+                if list == "active" { q.active.clear(); } else { q.suspend.clear(); }
+            }).await;
+            notify_queue_update(transport.as_ref(), sid, &q).await;
+            Ok(queue_snapshot(&q))
+        }
+
         "session/delete" => {
             let session_id = params
                 .get("sessionId")
@@ -645,6 +748,8 @@ pub(crate) async fn handle_request(
                 .delete_thread(&session_id.to_string())
                 .await
                 .map_err(|e| AcpError::new(-32603, format!("Failed to delete session: {e}")))?;
+
+            cfg.queue_store.delete(session_id).await;
 
             info!(session_id = %session_id, "Session deleted from store");
             Ok(serde_json::json!({ "deleted": true, "sessionId": session_id }))

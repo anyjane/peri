@@ -1686,3 +1686,55 @@ async fn test_git_commit_message含特殊字符() {
     assert_eq!(String::from_utf8_lossy(&out.stdout).trim(), msg);
 }
 
+// ── 会话任务队列（queue/get|add|move|remove|clear）──
+
+fn make_queue_config(tmp: &tempfile::TempDir) -> AcpServerConfig {
+    let provider = make_provider_config("a", "openai", "sk-test", "gpt-4o");
+    make_server_config(make_peri_config_with_provider(provider.clone()),
+        LlmProvider::from_config(&make_peri_config_with_provider(provider)).unwrap(), tmp)
+}
+
+#[tokio::test]
+async fn queue_add_get_move_remove_clear_flow() {
+    let tmp = tempfile::TempDir::new().unwrap();
+    let cfg = make_queue_config(&tmp);
+    let mut sessions = HashMap::new();
+    let transport: Arc<dyn peri_acp::transport::AcpTransport> = Arc::new(MockTransport);
+    let sid = "sess-queue-1";
+    // add 到 suspend
+    let r = handle_request("queue/add", &json!({"sessionId": sid, "text": "t1", "to": "suspend"}), &cfg, &mut sessions, &transport).await.unwrap();
+    let q = &r["suspend"];
+    assert_eq!(q.as_array().unwrap().len(), 1);
+    let item_id = q[0]["id"].as_str().unwrap().to_string();
+    // get
+    let r = handle_request("queue/get", &json!({"sessionId": sid}), &cfg, &mut sessions, &transport).await.unwrap();
+    assert_eq!(r["suspend"].as_array().unwrap().len(), 1);
+    // move suspend -> active 首位
+    let r = handle_request("queue/move", &json!({"sessionId": sid, "itemId": item_id, "to": "active", "index": 0}), &cfg, &mut sessions, &transport).await.unwrap();
+    assert_eq!(r["suspend"].as_array().unwrap().len(), 0);
+    assert_eq!(r["active"].as_array().unwrap().len(), 1);
+    // remove
+    let r = handle_request("queue/remove", &json!({"sessionId": sid, "itemId": item_id}), &cfg, &mut sessions, &transport).await.unwrap();
+    assert_eq!(r["active"].as_array().unwrap().len(), 0);
+}
+
+#[tokio::test]
+async fn queue_add_missing_params_rejected() {
+    let tmp = tempfile::TempDir::new().unwrap();
+    let cfg = make_queue_config(&tmp);
+    let mut sessions = HashMap::new();
+    let transport: Arc<dyn peri_acp::transport::AcpTransport> = Arc::new(MockTransport);
+    let e = handle_request("queue/add", &json!({"sessionId": "s"}), &cfg, &mut sessions, &transport).await.unwrap_err();
+    assert_eq!(e.code, -32602);
+}
+
+#[tokio::test]
+async fn queue_missing_item_returns_not_found() {
+    let tmp = tempfile::TempDir::new().unwrap();
+    let cfg = make_queue_config(&tmp);
+    let mut sessions = HashMap::new();
+    let transport: Arc<dyn peri_acp::transport::AcpTransport> = Arc::new(MockTransport);
+    let e = handle_request("queue/move", &json!({"sessionId": "s", "itemId": "nope", "to": "active", "index": 0}), &cfg, &mut sessions, &transport).await.unwrap_err();
+    assert_eq!(e.code, -32602);
+}
+
