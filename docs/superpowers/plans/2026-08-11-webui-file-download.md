@@ -166,6 +166,7 @@ mod tests {
     #[test]
     fn test_download_file_文件名与mime推导() {
         let dir = tempfile::TempDir::new().unwrap();
+        std::fs::create_dir_all(dir.path().join("src")).unwrap(); // fs::write 不创建父目录
         std::fs::write(dir.path().join("src/main.rs"), "fn main() {}").unwrap();
         std::fs::write(dir.path().join("pic.png"), [0x89u8, 0x50, 0x4e, 0x47]).unwrap();
 
