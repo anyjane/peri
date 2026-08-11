@@ -1544,6 +1544,64 @@ async fn test_git_patch_末行无换行往返字节一致() {
     );
 }
 
+// ── session/download_file：文件下载（base64） ───────────────────────────────
+
+/// 原始字节（含非 UTF-8）经 handle_request 返回 base64，解码还原一致。
+#[tokio::test]
+async fn test_download_file_经handle_request返回base64() {
+    use base64::Engine;
+    let tmp = tempfile::TempDir::new().unwrap();
+    let payload: Vec<u8> = (0u8..=255).collect();
+    std::fs::write(tmp.path().join("bin.dat"), &payload).unwrap();
+
+    let provider_cfg = make_provider_config("p1", "openai", "sk-test", "gpt-4o");
+    let peri_config = make_peri_config_with_provider(provider_cfg.clone());
+    let provider = LlmProvider::from_config(&peri_config).unwrap();
+    let cfg = make_server_config(peri_config, provider, &tmp);
+    let mut sessions = HashMap::new();
+    let transport: Arc<dyn peri_acp::transport::AcpTransport> = Arc::new(MockTransport);
+
+    let result = handle_request(
+        "session/download_file",
+        &json!({ "cwd": tmp.path(), "path": "bin.dat" }),
+        &cfg,
+        &mut sessions,
+        &transport,
+    )
+    .await
+    .unwrap();
+
+    assert_eq!(result["filename"], "bin.dat");
+    assert_eq!(result["size"], 256);
+    let decoded = base64::engine::general_purpose::STANDARD
+        .decode(result["base64"].as_str().unwrap())
+        .unwrap();
+    assert_eq!(decoded, payload, "base64 解码应还原原始字节");
+}
+
+/// 缺 path 参数 → -32602 错误。
+#[tokio::test]
+async fn test_download_file_缺path参数报错() {
+    let tmp = tempfile::TempDir::new().unwrap();
+    let provider_cfg = make_provider_config("p1", "openai", "sk-test", "gpt-4o");
+    let peri_config = make_peri_config_with_provider(provider_cfg.clone());
+    let provider = LlmProvider::from_config(&peri_config).unwrap();
+    let cfg = make_server_config(peri_config, provider, &tmp);
+    let mut sessions = HashMap::new();
+    let transport: Arc<dyn peri_acp::transport::AcpTransport> = Arc::new(MockTransport);
+
+    let err = handle_request(
+        "session/download_file",
+        &json!({ "cwd": tmp.path() }),
+        &cfg,
+        &mut sessions,
+        &transport,
+    )
+    .await
+    .unwrap_err();
+    assert!(err.message.contains("missing path"), "应提示缺 path: {:?}", err);
+}
+
 // ── peri/git_commit：提交已暂存更改 ─────────────────────────────────────────
 
 /// 暂存后提交：返回 ok 与分支+哈希输出，变更清单随之清空。

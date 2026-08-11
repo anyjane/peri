@@ -489,6 +489,15 @@ pub(crate) async fn handle_request(
             dispatch::read_file(cwd, path, offset, limit).map_err(|e| AcpError::new(-32603, e))
         }
 
+        "session/download_file" => {
+            let cwd = dispatch::param_str(params, "cwd", ".");
+            let path = params
+                .get("path")
+                .and_then(|v| v.as_str())
+                .ok_or_else(|| AcpError::new(-32602, "missing path"))?;
+            dispatch::download_file(cwd, path).map_err(|e| AcpError::new(-32603, e))
+        }
+
         "workflow/list_runs" => {
             let req_session_id = params
                 .get("sessionId")
