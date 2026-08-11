@@ -46,6 +46,24 @@ async fn delete_removes_file_and_memory() {
     assert!(q.active.is_empty());
 }
 
+#[tokio::test]
+async fn cold_update_preserves_existing_disk_data() {
+    let dir = tmp_dir().join("cold-update");
+    // 预热：写一条到磁盘（同目录旧 store 或直接写文件均可）
+    let store1 = SessionQueueStore::new(dir.clone());
+    store1.update("s9", |q| {
+        q.active.push(QueueItem { id: "keep".into(), text: "existing".into(), created_at: 1 });
+    }).await;
+    // 全新 store（冷缓存）再 update → 已存在条目必须保留
+    let store2 = SessionQueueStore::new(dir.clone());
+    store2.update("s9", |q| {
+        q.suspend.push(QueueItem::new("new"));
+    }).await;
+    let q = store2.get("s9").await;
+    assert!(q.active.iter().any(|i| i.text == "existing"), "cold update must not drop persisted items");
+    assert!(q.suspend.iter().any(|i| i.text == "new"));
+}
+
 #[test]
 fn queue_dir_is_under_home_dot_peri() {
     let d = queue_dir();

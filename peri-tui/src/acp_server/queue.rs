@@ -87,7 +87,16 @@ impl SessionQueueStore {
         f: impl FnOnce(&mut SessionQueue),
     ) -> SessionQueue {
         let mut cache = self.cache.lock().await;
-        let mut q = cache.remove(session_id).unwrap_or_default();
+        // 冷路径（缓存 miss）从磁盘加载，避免以 default 覆盖已持久化数据；
+        // 磁盘是会话队列的 source of truth，懒加载 + 变更即写盘。
+        let mut q = if let Some(q) = cache.get(session_id) {
+            q.clone()
+        } else {
+            match tokio::fs::read_to_string(self.file_for(session_id)).await {
+                Ok(text) => serde_json::from_str(&text).unwrap_or_default(),
+                Err(_) => SessionQueue::default(),
+            }
+        };
         f(&mut q);
         if let Err(e) = self.persist(session_id, &q).await {
             tracing::warn!(error = %e, session_id, "Failed to persist queue");
