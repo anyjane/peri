@@ -58,6 +58,16 @@ pub fn read_file_content(
     })
 }
 
+/// 读取文件原始字节（二进制安全）。路径校验/穿越防护与 `read_file_content` 共用
+/// `resolve_path`；不做 UTF-8 解码、不截断。目录/不存在/穿越返回 `None`。
+pub fn read_file_bytes(base_dir: &Path, path: &str) -> Option<Vec<u8>> {
+    let resolved = resolve_path(base_dir, path)?;
+    if !resolved.is_file() {
+        return None;
+    }
+    fs::read(&resolved).ok()
+}
+
 /// 路径解析 + 穿越防护
 fn resolve_path(base_dir: &Path, path: &str) -> Option<PathBuf> {
     let rel = Path::new(path);

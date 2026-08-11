@@ -67,3 +67,30 @@ fn test_truncation() {
     assert!(result.truncated);
     assert!(result.content.ends_with("... (truncated)"));
 }
+
+#[test]
+fn test_read_file_bytes_full_content() {
+    let dir = tempdir().unwrap();
+    fs::write(dir.path().join("a.txt"), b"hello world\n").unwrap();
+    let bytes = read_file_bytes(dir.path(), "a.txt").unwrap();
+    assert_eq!(bytes, b"hello world\n");
+}
+
+#[test]
+fn test_read_file_bytes_binary() {
+    // 全字节序列（含非 UTF-8）：二进制文件往返一致
+    let dir = tempdir().unwrap();
+    let payload: Vec<u8> = (0u8..=255).collect();
+    fs::write(dir.path().join("bin.dat"), &payload).unwrap();
+    let bytes = read_file_bytes(dir.path(), "bin.dat").unwrap();
+    assert_eq!(bytes, payload);
+}
+
+#[test]
+fn test_read_file_bytes_目录穿越与不存在返回None() {
+    let dir = tempdir().unwrap();
+    fs::write(dir.path().join("a.txt"), "x").unwrap();
+    assert!(read_file_bytes(dir.path(), "../../../etc/passwd").is_none(), "穿越应拒绝");
+    assert!(read_file_bytes(dir.path(), "nope.txt").is_none(), "不存在应返回 None");
+    assert!(read_file_bytes(dir.path(), "a.txt/..").is_none(), "逃逸路径应拒绝");
+}
