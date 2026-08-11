@@ -139,17 +139,6 @@
                                 user-select: none; }
             #input-meta input[type="checkbox"] { accent-color: var(--accent); cursor: pointer; }
 
-            /* ── 用户输入排队列表（Agent 忙时 Enter/发送 入队，空闲后按序发送）── */
-            #input-queue { display: none; flex-wrap: wrap; gap: 6px; align-items: center;
-                           padding-bottom: 6px; font-size: 12px; }
-            #input-queue .q-label { color: var(--dim); flex-shrink: 0; }
-            #input-queue .q-item { display: inline-flex; gap: 6px; align-items: center; max-width: 340px;
-                                   padding: 2px 8px; background: var(--panel2); border: 1px solid var(--border);
-                                   border-radius: 4px; cursor: pointer; overflow: hidden; white-space: nowrap; }
-            #input-queue .q-item:hover { border-color: var(--accent); }
-            #input-queue .q-item b { color: var(--dim); font-weight: normal; flex-shrink: 0; }
-            #input-queue .q-clear { font-size: 11px; padding: 1px 6px; cursor: pointer; flex-shrink: 0; }
-
             /* ── 输入补全弹层（? 模糊搜索 / @ 路径 / / 命令）── */
             #completion-popup { position: absolute; left: 12px; right: 12px; bottom: 100%;
                                 max-height: 220px; overflow-y: auto; background: var(--panel2);
@@ -373,7 +362,6 @@
                 <div id="messages"></div>
                 <div id="input-bar">
                     <div id="completion-popup"></div>
-                    <div id="input-queue"></div>
                     <div id="input-row">
                         <textarea id="prompt-input" placeholder="输入消息…（Shift+Enter / Alt+Enter 换行，Enter 发送）"></textarea>
                         <button class="btn primary" id="btn-send">发送</button>
@@ -526,7 +514,6 @@
                     State.cancelRequested = false;
                     State.curUser = null; State.curAssistant = null; State.lastAppend = null;
                     renderPromptState();
-                    renderInputQueue();
                     // 被占用确认框弹出期间暂停自动重连：等用户选择接管/取消后再手动重连
                     if (!State.busyPending) {
                         this.reconnectTimer = setTimeout(() => this.connect(), 3000);
@@ -865,9 +852,8 @@
             availableCommands: BUILTIN_COMMANDS.map((c) => ({ ...c })),  // 兜底内置；通知到达时替换
             workspaceFiles: [],         // ? 模糊搜索的缓存文件列表
             workspaceFilesCwd: null,    // 缓存对应的 cwd（cwd 变更时重拉）
-            // 用户输入队列：Agent 处理中时新提交入队，空闲后按序发送
+            // 任务运行态：忙时提交分流到 suspend 队列（服务端持久化，队列面板驱动）
             prompting: false,           // 当前是否有一条 prompt 在途
-            inputQueue: [],             // 排队待发送的输入（按入队顺序）
             cancelRequested: false,     // 已发送 session/cancel（Esc / Ctrl+C / 停止按钮），幂等防重发
             // 输入历史：↑/↓ 浏览（localStorage 持久化，对齐 TUI input_history 语义）
             inputHistory: (() => {
@@ -1149,12 +1135,10 @@
                 $("main-title").textContent = (sessInfo && sessInfo.title) || "会话 " + String(sid).slice(0, 8);
                 State.tokens = { used: 0, input: 0, output: 0, cacheRead: 0, cacheWrite: 0 };
                 State.cacheWindow = [];
-                // 切换会话：丢弃遗留的排队输入（属于上一会话）
-                State.inputQueue = [];
+                // 切换会话：重置运行态（队列按会话隔离，由服务端持久化，无需本地清空）
                 State.prompting = false;
                 State.cancelRequested = false;
                 renderPromptState();
-                renderInputQueue();
                 updateTokenBar();
                 clearMessages();
                 setRequestTitle(null, null);
@@ -2645,7 +2629,7 @@
 
         // 零产出回滚（对齐 TUI handle_turn_interrupted）：
         // 移除本次提交后新增的消息（乐观用户气泡 + 可能的服务端 echo），
-        // 恢复上次输入到输入框（无条件覆盖，TUI 一致），清空排队输入。
+        // 恢复上次输入到输入框（无条件覆盖，TUI 一致）。不清队列（Ctrl+C 不影响队列，需求 3）。
         function restoreLastPrompt() {
             State.rollbackDone = true;
             const removed = State.messages.splice(State.turnBaseLen);
@@ -2654,8 +2638,6 @@
             const input = $("prompt-input");
             input.value = State.lastPrompt || "";
             input.focus();
-            State.inputQueue = [];
-            renderInputQueue();
             setRequestTitle(null, null);
             State.lastPrompt = null;
             State.turnProducedOutput = false;
@@ -2669,9 +2651,16 @@
             pushInputHistory(text);
             input.value = "";
             if (State.prompting) {
-                // Agent 忙：入队等待，空闲后按序发送（参照 TUI loading 时缓冲输入）
-                State.inputQueue.push(text);
-                renderInputQueue();
+                // Agent 忙：新请求入 SUSPEND 队列（服务端持久化），空闲后由用户
+                // 在队列面板手动移入 ACTIVE 或点击"开始"执行（需求 7）
+                if (!State.currentId) { toast("无会话，无法入队"); return; }
+                Acp.rpc("queue/add", { sessionId: State.currentId, text, to: "suspend" }, "queue/add")
+                    .then((r) => {
+                        State.queue = { active: r.active || [], suspend: r.suspend || [], running: r.running || null };
+                        renderQueuePanel();
+                        toast("已加入挂起队列");
+                    })
+                    .catch((e) => toast("入队失败: " + (e && e.message)));
                 return;
             }
             submitPrompt(text);
@@ -2863,27 +2852,6 @@
             } catch (e) { toast("启动失败: " + (e && e.message)); }
         }
 
-        // 渲染排队列表（隐藏 / 标签 + 可移除的条目 + 清空）
-        function renderInputQueue() {
-            const q = $("input-queue");
-            const n = State.inputQueue.length;
-            if (!n) { q.style.display = "none"; q.innerHTML = ""; return; }
-            q.style.display = "flex";
-            q.innerHTML =
-                `<span class="q-label">${State.prompting ? "Agent 处理中，以下输入已排队（点击条目可移除）" : "待发送"}</span>` +
-                State.inputQueue.map((t, i) =>
-                    `<span class="q-item" data-i="${i}" title="点击移除">${esc(t.length > 40 ? t.slice(0, 40) + "…" : t)}<b>×</b></span>`).join("") +
-                `<button class="q-clear" title="清空队列">清空</button>`;
-            q.querySelectorAll(".q-item").forEach((el) => {
-                el.onclick = (e) => {
-                    e.stopPropagation();
-                    State.inputQueue.splice(parseInt(el.dataset.i, 10), 1);
-                    renderInputQueue();
-                };
-            });
-            q.querySelector(".q-clear").onclick = () => { State.inputQueue = []; renderInputQueue(); };
-        }
-
         async function submitPrompt(text) {
             // `!cmd`：本地 shell 执行，不经 LLM / 不创建会话（与 TUI `!` 命令语义一致）
             const bang = text.trim().match(/^!\s*(.+)$/s);
@@ -2895,7 +2863,6 @@
             State.turnProducedOutput = false;
             State.rollbackDone = false;
             renderPromptState();
-            renderInputQueue();
             if (!State.currentId) {
                 try {
                     // 无会话：自动创建（默认工作区）
@@ -2929,33 +2896,25 @@
                     cancelled = State.cancelRequested || (res && res.stopReason === "cancelled");
                 } catch (e) {
                     systemNote("发送失败: " + (e && e.message));
-                    // 连接断开：保留排队输入待重连后重发，避免随失败消息一起被清空。
+                    // 连接断开：不触碰队列（队列由服务端持久化，重连后 refreshQueue 恢复）
                     // （onclose 已重置 prompting；此处直接收尾本轮。）
                     if (!Acp.connected()) {
                         State.prompting = false;
                         renderPromptState();
-                        renderInputQueue();
                         return;
                     }
                 }
                 if (cancelled) {
-                    // 用户已停止：清空排队输入，不再自动发送下一条
+                    // 用户已停止：仅提示；队列保留（Ctrl+C 不影响队列，需求 3）
                     systemNote("已停止");
                     State.cancelRequested = false;
-                    State.inputQueue = [];
                 }
             }
-            // 本轮结束（成功/失败/已取消均视为空闲）：
-            // 已取消则不自动续发队列，否则按序发送下一条
-            if (State.cancelRequested) {
-                State.cancelRequested = false;
-            } else {
-                const next = State.inputQueue.shift();
-                if (next !== undefined) { submitPrompt(next); return; }
-            }
+            // 本轮结束（成功/失败/已取消均视为空闲）；队列排空由服务端 drain 驱动，
+            // 不再本地续发（需求 7）
+            State.cancelRequested = false;
             State.prompting = false;
             renderPromptState();
-            renderInputQueue();
         }
 
         // `!cmd` 本地 shell 执行（web 端）：命令 → `peri/shell` RPC（服务端 bash -c，
@@ -2963,7 +2922,6 @@
         async function submitShellCommand(cmd) {
             State.prompting = true;
             renderPromptState();
-            renderInputQueue();
             // 命令作为 user 气泡（乐观渲染，同正常路径）
             const el = document.createElement("div");
             el.className = "msg user";
@@ -2996,16 +2954,10 @@
             asst.text = out;
             renderMessage(asst);
             scrollBottom();
-            // 队列续发（同正常路径尾部）
-            if (State.cancelRequested) {
-                State.cancelRequested = false;
-            } else {
-                const next = State.inputQueue.shift();
-                if (next !== undefined) { submitPrompt(next); return; }
-            }
+            // `!cmd` 不经队列（即时本地执行），结束即空闲
+            State.cancelRequested = false;
             State.prompting = false;
             renderPromptState();
-            renderInputQueue();
         }
 
         async function boot() {
@@ -3015,7 +2967,19 @@
             // 队列状态（服务端变更 / 自动排空进度）实时刷新
             Acp.on("queue/update", (params) => {
                 if (!params || params.sessionId !== State.currentId) return;
-                State.queue = { active: params.active || [], suspend: params.suspend || [], running: params.running || null };
+                const running = params.running || null;
+                const wasRunning = State.queue.running;
+                State.queue = { active: params.active || [], suspend: params.suspend || [], running };
+                if (running && !wasRunning) {
+                    // 服务端自动排空启动：进入 prompting（停止按钮/提交分流生效）
+                    State.prompting = true;
+                    State.cancelRequested = false;
+                    renderPromptState();
+                } else if (!running && wasRunning) {
+                    // 本任务结束（完成/取消）：空闲
+                    State.prompting = false;
+                    renderPromptState();
+                }
                 renderQueuePanel();
             });
             // 服务端发起的交互请求：AskUser 问题与权限审批（此前未注册 → 静默丢弃 → 服务端 30s 超时）
