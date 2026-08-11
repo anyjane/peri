@@ -53,7 +53,7 @@ fn test_read_file_bytes_binary() {
 }
 
 #[test]
-fn test_read_file_bytes_目录穿越与不存在返回None() {
+fn test_read_file_bytes_traversal_and_missing_returns_none() {
     let dir = tempdir().unwrap();
     fs::write(dir.path().join("a.txt"), "x").unwrap();
     assert!(read_file_bytes(dir.path(), "../../../etc/passwd").is_none(), "穿越应拒绝");
@@ -65,7 +65,7 @@ fn test_read_file_bytes_目录穿越与不存在返回None() {
 - [ ] **Step 2: 运行测试确认失败**
 
 Run: `cargo test -p peri-middlewares --lib read_file_bytes -- --nocapture`
-Expected: 编译失败 —— `cannot find function read_file_bytes`（未实现）。
+Expected: 编译失败 —— `cannot find function read_file_bytes`（未实现）。测试名用 ASCII snake_case（本文件既有测试命名惯例；CJK 名含大写 ASCII 会触发 `non_snake_case`，CI clippy `-D warnings` 会失败）。
 
 - [ ] **Step 3: 实现 `read_file_bytes`**
 
