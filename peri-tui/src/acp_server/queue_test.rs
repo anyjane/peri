@@ -46,6 +46,22 @@ fn decide_advance_empty_active_no_advance() {
     assert_eq!(next, None);
 }
 
+#[test]
+fn decide_advance_no_running_marker_starts_first_on_end_turn() {
+    // 无 running 标记（普通聊天轮完成）→ EndTurn 成功时自动取第一个启动
+    let mut q = SessionQueue {
+        active: vec![
+            QueueItem { id: "a1".into(), text: "first".into(), created_at: 1 },
+            QueueItem { id: "a2".into(), text: "second".into(), created_at: 2 },
+        ],
+        ..SessionQueue::default()
+    };
+    let next = decide_advance("EndTurn", true, &mut q);
+    assert_eq!(next.as_deref(), Some("first"));
+    assert_eq!(q.running.as_deref(), Some("a1"));
+    assert_eq!(q.active.len(), 1);
+}
+
 fn tmp_dir() -> std::path::PathBuf {
     std::env::temp_dir().join(format!("peri-queue-test-{}", std::process::id()))
 }

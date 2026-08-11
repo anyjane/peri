@@ -454,13 +454,14 @@ pub async fn run_acp_server(
                         continue;
                     }
                     let store = cfg.queue_store.clone();
-                    let (started, running_id) = {
+                    // `_running_id`/`_q2` 未使用：任务文本由下方 `store.get(&sid)` 重取。
+                    let (started, _running_id) = {
                         let q = store.get(&sid).await;
                         if q.running.is_some() {
                             (false, None) // 已有在途任务（prompt 正在跑），不重复启动
                         } else if let Some(first) = q.active.first() {
                             let first_id = first.id.clone();
-                            let q2 =
+                            let _q2 =
                                 store.update(&sid, |cur| cur.running = Some(first_id.clone()))
                                     .await;
                             (true, Some(first_id))
