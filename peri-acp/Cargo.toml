@@ -32,6 +32,7 @@ dashmap = "6"
 tokio-util.workspace = true
 dirs-next.workspace = true
 url.workspace = true
+base64 = { version = "0.22", features = ["alloc"] }
 
 [dev-dependencies]
 tempfile.workspace = true

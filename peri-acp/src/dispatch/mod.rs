@@ -9,6 +9,7 @@ use std::path::{Path, PathBuf};
 
 pub mod commands;
 pub mod config_update;
+pub mod download_file;
 pub mod execute_command;
 pub mod init;
 pub mod list_dirs;
@@ -57,6 +58,7 @@ pub fn param_u64(params: &serde_json::Value, key: &str) -> Option<u64> {
     params.get(key).and_then(|v| v.as_u64())
 }
 pub use read_file::read_file;
+pub use download_file::download_file;
 pub use rewind::{rewind_execute, rewind_preview};
 pub use rewind_candidates::rewind_candidates;
 pub use session_fork::fork_session;
