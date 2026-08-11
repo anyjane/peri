@@ -11,6 +11,7 @@ use peri_middlewares::hitl::shared_mode::{PermissionMode, SharedPermissionMode};
 use serde_json::{Value, json};
 
 use super::*;
+use crate::acp_server::SessionQueueStore;
 use crate::app::agent::LlmProvider;
 
 // ── Mock AcpTransport ─────────────────────────────────────────────────────────
@@ -98,6 +99,7 @@ fn make_server_config(
         tool_search_index: Arc::new(peri_middlewares::tool_search::ToolSearchIndex::new()),
         shared_tools: Arc::new(parking_lot::RwLock::new(BTreeMap::new())),
         thread_store: arc_thread_store,
+        queue_store: Arc::new(SessionQueueStore::new(tmp.path().join("queues"))),
         langfuse_session: None,
         config_path: tmp.path().join("test_config.json"),
         session_manager,

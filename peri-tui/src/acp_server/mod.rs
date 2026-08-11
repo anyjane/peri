@@ -31,7 +31,7 @@ mod queue;
 mod requests;
 
 pub(crate) use notify::{extract_session_id, handle_notification, send_session_info_update};
-pub(crate) use queue::{QueueItem, SessionQueue, SessionQueueStore, snapshot_json};
+pub(crate) use queue::{QueueItem, SessionQueue, SessionQueueStore, queue_dir, snapshot_json};
 pub(crate) use prompt::run_prompt;
 pub(crate) use requests::handle_request;
 
@@ -85,6 +85,8 @@ pub struct AcpServerConfig {
     pub shared_tools:
         Arc<parking_lot::RwLock<BTreeMap<String, Arc<dyn peri_agent::tools::BaseTool>>>>,
     pub thread_store: Arc<dyn peri_agent::thread::ThreadStore>,
+    /// 会话任务队列存储（进程级共享；Web 模式跨连接存活）。
+    pub queue_store: Arc<SessionQueueStore>,
     pub langfuse_session: Option<Arc<peri_acp::langfuse::LangfuseSession>>,
     pub config_path: std::path::PathBuf,
     /// 共享 SessionManager：用于支撑 cascade cancel 子 agent 与 goal_state。

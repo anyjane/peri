@@ -9,7 +9,9 @@ use anyhow::Result;
 use tokio::sync::mpsc;
 
 use crate::acp_client::{AcpNotification, AcpTuiClient};
-use crate::acp_server::{AcpServerConfig, SessionRegistry, run_acp_server};
+use crate::acp_server::{
+    AcpServerConfig, SessionQueueStore, SessionRegistry, queue_dir, run_acp_server,
+};
 use crate::app::App;
 use crate::app::agent::LlmProvider;
 use crate::config::config_path;
@@ -236,6 +238,7 @@ pub async fn build_app_and_acp(
                 tool_search_index: tool_search_index.clone(),
                 shared_tools: shared_tools.clone(),
                 thread_store: app.services.thread_store.clone(),
+                queue_store: Arc::new(SessionQueueStore::new(queue_dir())),
                 langfuse_session: {
                     if let Some(config) = peri_acp::langfuse::LangfuseConfig::from_env() {
                         tracing::info!("Langfuse tracing enabled (TUI mode)");

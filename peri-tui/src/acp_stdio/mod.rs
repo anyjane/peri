@@ -9,7 +9,9 @@ mod notification;
 mod session;
 mod transport;
 
-use crate::acp_server::AcpServerConfig;
+use std::sync::Arc;
+
+use crate::acp_server::{AcpServerConfig, SessionQueueStore, queue_dir};
 
 // ─── run_acp_stdio ───────────────────────────────────────────────────────
 
@@ -40,6 +42,7 @@ pub async fn build_web_acp_config(cwd: String) -> anyhow::Result<AcpServerConfig
         tool_search_index: ctx.tool_search_index.clone(),
         shared_tools: ctx.shared_tools.clone(),
         thread_store: ctx.thread_store.clone(),
+        queue_store: Arc::new(SessionQueueStore::new(queue_dir())),
         langfuse_session: ctx.langfuse_session.clone(),
         config_path: crate::config::config_path(),
         session_manager: ctx.session_manager.clone(),

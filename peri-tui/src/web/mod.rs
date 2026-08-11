@@ -537,6 +537,7 @@ pub async fn run_web_server(cwd: String, host: String, port: u16) -> anyhow::Res
 mod tests {
     use super::*;
 
+    use crate::acp_server::SessionQueueStore;
     use peri_agent::agent::AgentCancellationToken;
 
     /// 通过内存双 channel 模拟 WS，验证 WsAcpTransport 帧模型与
@@ -710,6 +711,9 @@ mod tests {
             tool_search_index: Arc::new(peri_middlewares::tool_search::ToolSearchIndex::new()),
             shared_tools: Arc::new(parking_lot::RwLock::new(BTreeMap::new())),
             thread_store: store,
+            queue_store: Arc::new(SessionQueueStore::new(
+                std::env::temp_dir().join("peri-queue-test"),
+            )),
             langfuse_session: None,
             config_path: tmp.path().join("test_config.json"),
             session_manager,
@@ -1059,6 +1063,9 @@ mod tests {
             tool_search_index: Arc::new(peri_middlewares::tool_search::ToolSearchIndex::new()),
             shared_tools: Arc::new(parking_lot::RwLock::new(BTreeMap::new())),
             thread_store: store,
+            queue_store: Arc::new(SessionQueueStore::new(
+                std::env::temp_dir().join("peri-queue-test"),
+            )),
             langfuse_session: None,
             config_path: threads_dir.join("test_config.json"),
             session_manager,
