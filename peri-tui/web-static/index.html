@@ -2817,6 +2817,7 @@
         }
 
         // drop 落点 index：按元素垂直中点与鼠标位置比较
+        // （注意：拖拽中的元素仍占用该列表 DOM，调用方 queueMove 已为它做落点 -1 补偿）
         function dropIndex(box, clientY) {
             const els = box.querySelectorAll(".queue-item");
             for (let i = 0; i < els.length; i++) {
@@ -2828,6 +2829,13 @@
 
         async function queueMove(itemId, to, index) {
             if (!State.currentId) return;
+            // 同列表重排修正：拖拽元素仍占位（HTML5 DnD 不移动 DOM），服务端
+            // remove 后插入时落点位于原位置之后会 +1 偏移，这里预减 1。
+            if (index >= 0) {
+                const srcList = to === "active" ? State.queue.active : State.queue.suspend;
+                const fromIdx = srcList.findIndex((i) => i.id === itemId);
+                if (fromIdx >= 0 && fromIdx < index) index -= 1;
+            }
             try {
                 const r = await Acp.rpc("queue/move",
                     { sessionId: State.currentId, itemId, to, index: index < 0 ? undefined : index },
