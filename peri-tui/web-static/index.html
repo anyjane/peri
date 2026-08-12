@@ -511,6 +511,7 @@
                     rejectAskModals();
                     // 重置流式分组与运行态：遗留的 curAssistant 属于旧连接，作废。
                     State.prompting = false;
+                    State.inFlightPrompts = 0;
                     State.cancelRequested = false;
                     State.curUser = null; State.curAssistant = null; State.lastAppend = null;
                     renderPromptState();
@@ -853,7 +854,8 @@
             workspaceFiles: [],         // ? 模糊搜索的缓存文件列表
             workspaceFilesCwd: null,    // 缓存对应的 cwd（cwd 变更时重拉）
             // 任务运行态：忙时提交分流到 suspend 队列（服务端持久化，队列面板驱动）
-            prompting: false,           // 当前是否有一条 prompt 在途
+            prompting: false,           // 派生：inFlightPrompts > 0 || queue.running != null
+            inFlightPrompts: 0,         // 客户端在途 prompt/shell 计数（防 queue/update 误清忙碌态）
             cancelRequested: false,     // 已发送 session/cancel（Esc / Ctrl+C / 停止按钮），幂等防重发
             // 输入历史：↑/↓ 浏览（localStorage 持久化，对齐 TUI input_history 语义）
             inputHistory: (() => {
@@ -1137,6 +1139,7 @@
                 State.cacheWindow = [];
                 // 切换会话：重置运行态（队列按会话隔离，由服务端持久化，无需本地清空）
                 State.prompting = false;
+                State.inFlightPrompts = 0;
                 State.cancelRequested = false;
                 renderPromptState();
                 updateTokenBar();
@@ -2654,6 +2657,13 @@
             State.turnProducedOutput = false;
         }
 
+        // prompting 派生公式：客户端在途 prompt/shell 或服务端队列 running 任一成立即忙碌。
+        // 需求 7 的提交分流与停止按钮都依赖它——单纯的服务端队列广播（如 queue/add 触发的
+        // running:null）不得把客户端直提任务的忙碌态清掉。
+        function derivePrompting() {
+            return State.inFlightPrompts > 0 || !!State.queue.running;
+        }
+
         function sendPrompt() {
             const input = $("prompt-input");
             const text = input.value.trim();
@@ -2743,8 +2753,8 @@
                     State.queue = { active: r.active || [], suspend: r.suspend || [], running: r.running || null };
                 } catch (e) { State.queue = { active: [], suspend: [], running: null }; }
             }
-            // prompting 由服务端 running 标记派生：重连/重载中断的 drain 恢复停止能力
-            State.prompting = !!State.queue.running;
+            // prompting 派生：在途客户端 prompt/shell 或服务端 running 任一成立即忙碌
+            State.prompting = derivePrompting();
             renderQueuePanel();
             renderPromptState();
         }
@@ -2873,6 +2883,7 @@
             // `!cmd`：本地 shell 执行，不经 LLM / 不创建会话（与 TUI `!` 命令语义一致）
             const bang = text.trim().match(/^!\s*(.+)$/s);
             if (bang) { await submitShellCommand(bang[1]); return; }
+            State.inFlightPrompts += 1;
             State.prompting = true;
             State.cancelRequested = false;
             // Ctrl+C 零产出回滚标记（对齐 TUI TurnInterrupted）：记录恢复用快照
@@ -2916,7 +2927,8 @@
                     // 连接断开：不触碰队列（队列由服务端持久化，重连后 refreshQueue 恢复）
                     // （onclose 已重置 prompting；此处直接收尾本轮。）
                     if (!Acp.connected()) {
-                        State.prompting = false;
+                        State.inFlightPrompts = Math.max(0, State.inFlightPrompts - 1);
+                        State.prompting = derivePrompting();
                         renderPromptState();
                         return;
                     }
@@ -2927,15 +2939,17 @@
                     State.cancelRequested = false;
                 }
             }
-            // 本轮结束：prompting 由队列 running 标记派生（drain 进行中保持忙碌，取消不影响队列）
+            // 本轮结束：扣除在途计数后派生（客户端直提结束即空闲，除非 drain 仍在跑）
             State.cancelRequested = false;
-            State.prompting = !!State.queue.running;
+            State.inFlightPrompts = Math.max(0, State.inFlightPrompts - 1);
+            State.prompting = derivePrompting();
             renderPromptState();
         }
 
         // `!cmd` 本地 shell 执行（web 端）：命令 → `peri/shell` RPC（服务端 bash -c，
         // 最长 60s）→ 输出渲染为 assistant 气泡。不创建会话、不调用 session/prompt。
         async function submitShellCommand(cmd) {
+            State.inFlightPrompts += 1;
             State.prompting = true;
             renderPromptState();
             // 命令作为 user 气泡（乐观渲染，同正常路径）
@@ -2971,9 +2985,10 @@
             renderMessage(asst);
             scrollBottom();
             // `!cmd` 不经队列（即时本地执行），结束即空闲；但若此刻服务端恰好
-            // 有排空任务在跑（running 标记非空），保持 prompting（派生自 running）
+            // 有排空任务在跑（running 标记非空）或仍有在途客户端 prompt，保持忙碌
             State.cancelRequested = false;
-            State.prompting = !!State.queue.running;
+            State.inFlightPrompts = Math.max(0, State.inFlightPrompts - 1);
+            State.prompting = derivePrompting();
             renderPromptState();
         }
 
@@ -2989,9 +3004,9 @@
                 // prompting 无条件由服务端 running 标记派生（取代原来的跃迁判定）：
                 // 排空转回合（Some→Some）持续保持 prompting → 停止按钮 / 需求 7 提交
                 // 分流全程有效；运行结束（running→null，完成/取消）回空闲，队列保留。
-                // 无条件派生：若 running:null 广播恰在客户端 prompt 在途时到达，会短暂显示
-                // 空闲，prompt 尾部会再派生回来（可接受窗口）
-                State.prompting = !!running;
+                // 派生公式：在途客户端 prompt/shell 或服务端 running 任一成立即忙碌。
+                // （单纯 queue/add 等广播 running:null 不得把客户端直提任务的忙碌态清掉。）
+                State.prompting = State.inFlightPrompts > 0 || !!running;
                 // 新任务运行：重臂停止按钮（清掉上一任务遗留的 cancelRequested，
                 // 如取消后点 "▶ 开始" 恢复排空的场景）
                 if (running) State.cancelRequested = false;
