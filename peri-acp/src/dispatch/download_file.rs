@@ -110,18 +110,26 @@ mod tests {
     }
 
     #[test]
-    fn test_download_file_目录穿越与不存在() {
+    fn test_download_file_路径解析与不存在() {
         let dir = tempfile::TempDir::new().unwrap();
-        std::fs::create_dir(dir.path().join("sub")).unwrap();
+        let cwd = dir.path().join("project");
+        std::fs::create_dir_all(&cwd).unwrap();
+        std::fs::create_dir_all(cwd.join("sub")).unwrap();
         std::fs::write(dir.path().join("a.txt"), "x").unwrap();
+        std::fs::write(cwd.join("sibling.bin"), b"\x00\x01").unwrap();
 
-        let err = download_file(dir.path().to_str().unwrap(), "sub").unwrap_err();
+        let err = download_file(cwd.to_str().unwrap(), "sub").unwrap_err();
         assert!(err.contains("directory"), "目录应报错: {err}");
 
-        let err = download_file(dir.path().to_str().unwrap(), "../etc/passwd").unwrap_err();
-        assert!(err.contains("not found"), "穿越应报错: {err}");
+        // 绝对路径仍被拒绝
+        let err = download_file(cwd.to_str().unwrap(), "/etc/hostname").unwrap_err();
+        assert!(err.contains("not found"), "绝对路径应报错: {err}");
 
-        let err = download_file(dir.path().to_str().unwrap(), "nope.txt").unwrap_err();
+        // 允许 `..` 逃逸下载父目录文件
+        let v = download_file(cwd.to_str().unwrap(), "../a.txt").unwrap();
+        assert_eq!(v["filename"], "a.txt");
+
+        let err = download_file(cwd.to_str().unwrap(), "nope.txt").unwrap_err();
         assert!(err.contains("not found"), "不存在应报错: {err}");
     }
 

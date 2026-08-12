@@ -50,11 +50,23 @@ fn test_read_nonexistent_file() {
 }
 
 #[test]
-fn test_path_traversal_blocked() {
-    // 路径穿越被拒绝
+fn test_absolute_path_rejected() {
+    // 绝对路径仍被拒绝（相对路径解析是唯一入口）
     let dir = tempdir().unwrap();
-    let result = read_file_content(dir.path(), "../../../etc/passwd", None, None);
-    assert!(result.is_none());
+    assert!(read_file_content(dir.path(), "/etc/hostname", None, None).is_none());
+    assert!(read_file_content(dir.path(), "C:\\Windows\\win.ini", None, None).is_none());
+}
+
+#[test]
+fn test_parent_dir_escape_reads_sibling() {
+    // 允许 `..` 读取 cwd 之外的兄弟目录内容（用户显式引用 @../）
+    let tmp = tempdir().unwrap();
+    let cwd = tmp.path().join("project");
+    fs::create_dir_all(&cwd).unwrap();
+    fs::create_dir_all(tmp.path().join("sibling")).unwrap();
+    fs::write(tmp.path().join("sibling/notes.md"), "hello sibling").unwrap();
+    let result = read_file_content(&cwd, "../sibling/notes.md", None, None).unwrap();
+    assert!(result.content.contains("hello sibling"));
 }
 
 #[test]
@@ -87,10 +99,31 @@ fn test_read_file_bytes_binary() {
 }
 
 #[test]
-fn test_read_file_bytes_traversal_and_missing_returns_none() {
-    let dir = tempdir().unwrap();
-    fs::write(dir.path().join("a.txt"), "x").unwrap();
-    assert!(read_file_bytes(dir.path(), "../../../etc/passwd").is_none(), "穿越应拒绝");
-    assert!(read_file_bytes(dir.path(), "nope.txt").is_none(), "不存在应返回 None");
-    assert!(read_file_bytes(dir.path(), "a.txt/..").is_none(), "逃逸路径应拒绝");
+fn test_read_file_bytes_absolute_and_missing_returns_none() {
+    let tmp = tempdir().unwrap();
+    let cwd = tmp.path().join("project");
+    fs::create_dir_all(&cwd).unwrap();
+    fs::write(cwd.join("a.txt"), "x").unwrap();
+    fs::write(tmp.path().join("sibling.bin"), b"\x00\x01").unwrap();
+    // 绝对路径拒绝
+    assert!(
+        read_file_bytes(&cwd, "/etc/hostname").is_none(),
+        "绝对路径应拒绝"
+    );
+    // 不存在应返回 None
+    assert!(
+        read_file_bytes(&cwd, "nope.txt").is_none(),
+        "不存在应返回 None"
+    );
+    // 目录入参（a.txt/.. 解析为 cwd）应返回 None（read_file_bytes 只读文件）
+    assert!(
+        read_file_bytes(&cwd, "a.txt/..").is_none(),
+        "目录应返回 None"
+    );
+    // 允许 `..` 逃逸读取兄弟文件
+    assert_eq!(
+        read_file_bytes(&cwd, "../sibling.bin").unwrap(),
+        b"\x00\x01",
+        ".. 逃逸应可读"
+    );
 }

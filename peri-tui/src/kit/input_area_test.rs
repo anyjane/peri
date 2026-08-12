@@ -304,6 +304,118 @@ fn test_filter_files_prefix_start_priority() {
     assert_eq!(result.first().unwrap(), "auth.rs");
 }
 
+// ── 路径式 @ 补全（@../ 等）──────────────────────────────────────────────
+
+fn set_snapshot_cwd(path: &std::path::Path) {
+    *crate::kit::atoms::SERVICE_SNAPSHOT.state().write() = crate::kit::atoms::ServiceSnapshot {
+        cwd: path.to_string_lossy().to_string(),
+        ..Default::default()
+    };
+}
+
+/// `@../` 应列出 cwd 父目录的条目（相对 cwd 的 `../` 前缀），目录带尾 `/`；
+/// `@../sibling/` 继续深入父目录下的子目录。
+#[test]
+#[serial]
+fn test_mention_path_parent_dir_lists_parent_contents() {
+    crate::kit::atoms::init_atoms();
+    let tmp = tempfile::tempdir().unwrap();
+    let cwd = tmp.path().join("project");
+    std::fs::create_dir_all(&cwd).unwrap();
+    std::fs::create_dir_all(tmp.path().join("sibling")).unwrap();
+    std::fs::write(tmp.path().join("sibling/alpha.txt"), "x").unwrap();
+    std::fs::write(tmp.path().join("sibling/beta.rs"), "x").unwrap();
+    std::fs::create_dir_all(tmp.path().join("sibling/nested")).unwrap();
+    set_snapshot_cwd(&cwd);
+
+    // @../ → 父目录条目：project（cwd 自身）与 sibling 都是目录
+    let result = filter_files_for_mention("../");
+    assert!(
+        result.iter().any(|p| p == "../sibling/"),
+        "父目录下的目录应带尾 /, got: {result:?}"
+    );
+    assert!(
+        result.iter().any(|p| p == "../project/"),
+        "父目录下应包含 cwd 自身, got: {result:?}"
+    );
+
+    // @../sibling/ → 进入父目录下的 sibling，列出其文件与子目录
+    let inside = filter_files_for_mention("../sibling/");
+    assert!(
+        inside.iter().any(|p| p == "../sibling/alpha.txt"),
+        "应包含 sibling 内文件, got: {inside:?}"
+    );
+    assert!(
+        inside.iter().any(|p| p == "../sibling/beta.rs"),
+        "应包含 sibling 内文件, got: {inside:?}"
+    );
+    assert!(
+        inside.iter().any(|p| p == "../sibling/nested/"),
+        "子目录应带尾 /, got: {inside:?}"
+    );
+
+    // 无尾 `/` 的 `..` 同样按目录处理（列出父目录内容）
+    let bare = filter_files_for_mention("..");
+    assert!(
+        bare.iter().any(|p| p == "../sibling/"),
+        ".. 应列出父目录内容, got: {bare:?}"
+    );
+}
+
+/// 路径式 `@` 补全：`@sub/` 列出子目录条目，`@sub/fi` 按文件名前缀过滤。
+#[test]
+#[serial]
+fn test_mention_path_subdir_filter_and_dir_trailing_slash() {
+    crate::kit::atoms::init_atoms();
+    let tmp = tempfile::tempdir().unwrap();
+    let cwd = tmp.path();
+    std::fs::create_dir_all(cwd.join("sub")).unwrap();
+    std::fs::write(cwd.join("sub/file.rs"), "x").unwrap();
+    std::fs::write(cwd.join("sub/other.txt"), "x").unwrap();
+    std::fs::create_dir_all(cwd.join("sub/deep")).unwrap();
+    set_snapshot_cwd(cwd);
+
+    let all = filter_files_for_mention("sub/");
+    assert!(all.iter().any(|p| p == "sub/file.rs"), "got: {all:?}");
+    assert!(all.iter().any(|p| p == "sub/deep/"), "got: {all:?}");
+
+    let filtered = filter_files_for_mention("sub/fi");
+    assert!(
+        filtered.iter().any(|p| p == "sub/file.rs"),
+        "got: {filtered:?}"
+    );
+    assert!(
+        !filtered.iter().any(|p| p == "sub/other.txt"),
+        "got: {filtered:?}"
+    );
+}
+
+/// 路径式 `@` 补全：多级 `..` 可达；cwd 为空/目录不可用时静默返回空。
+#[test]
+#[serial]
+fn test_mention_path_two_levels_up_and_empty_cwd() {
+    crate::kit::atoms::init_atoms();
+    let tmp = tempfile::tempdir().unwrap();
+    let cwd = tmp.path().join("a/b/c");
+    std::fs::create_dir_all(&cwd).unwrap();
+    std::fs::write(tmp.path().join("a/top.md"), "x").unwrap();
+    set_snapshot_cwd(&cwd);
+
+    let result = filter_files_for_mention("../../");
+    assert!(
+        result.iter().any(|p| p == "../../top.md"),
+        "多级 .. 应可达, got: {result:?}"
+    );
+
+    // cwd 为空（默认态）→ 不 panic，返回空
+    *crate::kit::atoms::SERVICE_SNAPSHOT.state().write() =
+        crate::kit::atoms::ServiceSnapshot::default();
+    assert!(filter_files_for_mention("../").is_empty());
+    // 不存在的目录 → 返回空
+    set_snapshot_cwd(&cwd);
+    assert!(filter_files_for_mention("../no-such-dir/").is_empty());
+}
+
 /// M5：`exit_history_mode_if_active` 在 `INPUT_HISTORY_INDEX` 为 Some 时调用
 /// `reset_history_cursor`，清空 index 与 DRAFT。为 None 时为 no-op。
 #[test]

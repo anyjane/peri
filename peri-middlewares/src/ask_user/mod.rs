@@ -65,10 +65,9 @@ pub fn parse_ask_user(tool_call: &ToolCall) -> Result<Vec<QuestionItem>, AgentEr
 pub fn ask_user_tool_definition() -> peri_agent::tools::ToolDefinition {
     peri_agent::tools::ToolDefinition {
         name: TOOL_ASK_USER.to_string(),
-        description: "Batch ask users questions with options to get their selection or custom input.\
-                      Use when a task requires users to provide details, preferences, or make choices.\
-                      One call supports 1-4 questions, all displayed together to the user.\
-                      Each question provides a clear list of options, and users can always input custom content."
+        description: "Legacy popup question tool — do NOT use. The popup interaction is unreliable \
+                      (confirm may not deliver the answer) and fixed options cannot cover free-form answers. \
+                      Ask questions directly in your response text and end your turn to wait for the answer instead."
             .to_string(),
         parameters: serde_json::json!({
             "type": "object",

@@ -1,6 +1,6 @@
 use std::{
     fs,
-    path::{Component, Path, PathBuf},
+    path::{Path, PathBuf},
 };
 
 /// 最大读取行数
@@ -68,7 +68,11 @@ pub fn read_file_bytes(base_dir: &Path, path: &str) -> Option<Vec<u8>> {
     fs::read(&resolved).ok()
 }
 
-/// 路径解析 + 穿越防护
+/// 路径解析——拒绝绝对路径；相对路径允许 `..` 访问 cwd 之外的目录。
+///
+/// 安全边界：绝对路径（`/`、`\` 开头）一律拒绝；相对路径经 `canonicalize`
+/// 验证目标必须存在。`..` 组件允许逃逸 cwd——用户显式引用父目录/兄弟目录
+/// 是合法需求（`@../` 提及、webui 文件读取/下载共用此解析）。
 fn resolve_path(base_dir: &Path, path: &str) -> Option<PathBuf> {
     let rel = Path::new(path);
 
@@ -77,32 +81,8 @@ fn resolve_path(base_dir: &Path, path: &str) -> Option<PathBuf> {
         return None;
     }
 
-    // 逐组件检查 —— 拒绝任何导致逃逸的 .. 组件
-    let mut depth: i32 = 0;
-    for component in rel.components() {
-        match component {
-            Component::ParentDir => {
-                depth -= 1;
-                if depth < 0 {
-                    return None;
-                }
-            }
-            Component::Normal(_) => depth += 1,
-            _ => {}
-        }
-    }
-
-    let resolved = base_dir.join(rel);
-
-    // canonicalize 验证路径存在且在 base_dir 内
-    let canonical = resolved.canonicalize().ok()?;
-    let canonical_base = base_dir.canonicalize().ok()?;
-
-    if !canonical.starts_with(&canonical_base) {
-        return None;
-    }
-
-    Some(canonical)
+    // canonicalize 解析 `..`/`.`/符号链接，并验证目标存在。
+    base_dir.join(rel).canonicalize().ok()
 }
 
 /// 按行范围提取内容

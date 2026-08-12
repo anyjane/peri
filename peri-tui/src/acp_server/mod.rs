@@ -445,6 +445,7 @@ pub async fn run_acp_server(
                     // 手动触发排空：空闲（无在途）且 active 非空 → 标记第一个 active 为
                     // running（条目保留在 active，turn 完成后由 decide_advance 移除/续跑）。
                     let sid = extract_session_id(&params, "").to_string();
+                    tracing::info!(session_id = %sid, "queue/run: manual drain trigger");
                     if sid.is_empty() {
                         let _ = transport
                             .send_response(
@@ -458,6 +459,12 @@ pub async fn run_acp_server(
                     // `_running_id`/`_q2` 未使用：任务文本由下方 `store.get(&sid)` 重取。
                     let (started, _running_id) = {
                         let q = store.get(&sid).await;
+                        tracing::info!(
+                            session_id = %sid,
+                            active = q.active.len(),
+                            running = ?q.running,
+                            "queue/run: state before start"
+                        );
                         if q.running.is_some() {
                             (false, None) // 已有在途任务（prompt 正在跑），不重复启动
                         } else if let Some(first) = q.active.first() {
@@ -470,6 +477,7 @@ pub async fn run_acp_server(
                             (false, None) // active 空
                         }
                     };
+                    tracing::info!(session_id = %sid, started, running = ?_running_id, "queue/run: start decision");
                     if started {
                         // running 条目此刻仍在 active 中（一致性：仅 turn 结束时移除）
                         let q = store.get(&sid).await;

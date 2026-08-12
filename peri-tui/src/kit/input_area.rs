@@ -35,8 +35,8 @@ use crate::kit::atoms::PredictionState;
 use crate::kit::atoms::{
     ACP_STATE, ACTIVE_PANEL, AT_MENTION_ACTIVE, AVAILABLE_SLASH_COMMANDS, CURRENT_SESSION_TITLE,
     FILE_LIST, INPUT_AREA_ESC_PREFIX, INPUT_BUFFER, LANG_VERSION, LOCAL_EVENT_TX, MENTION_PREFIX,
-    MENTION_SELECTED_INDEX, POPUP_KIND, PREDICTION, SKILL_NAMES, SLASH_HINT_ACTIVE, SLASH_PREFIX,
-    SLASH_SELECTED_INDEX, SUBMIT_TX, WIZARD_ACTIVE,
+    MENTION_SELECTED_INDEX, POPUP_KIND, PREDICTION, SERVICE_SNAPSHOT, SKILL_NAMES,
+    SLASH_HINT_ACTIVE, SLASH_PREFIX, SLASH_SELECTED_INDEX, SUBMIT_TX, WIZARD_ACTIVE,
 };
 use crate::kit::focus_router::input_accepts_key;
 use crate::kit::input_history::{history_down, history_up, push_history, reset_history_cursor};
@@ -1113,7 +1113,14 @@ fn get_cached_slash_items() -> Vec<SlashCompletionItem> {
 ///
 /// 大小写不敏感的子串匹配——这样 `@auth` 能匹配 `auth.rs` / `oauth.rs` /
 /// `authenticated.md` 等。结果按"prefix 开头优先"排序，提升命中率。
+///
+/// 路径风格前缀（含 `/` 或以 `..` 开头，如 `@../`、`@sub/dir/`）不走浅扫
+/// 快照，而是实时按文件系统补全（`filter_filesystem_mention`）——浅扫列表
+/// 只覆盖 cwd 内深度 2，无法表达 `../` 等 cwd 之外的路径。
 fn filter_files_for_mention(prefix: &str) -> Vec<String> {
+    if prefix.contains('/') || prefix.starts_with("..") {
+        return filter_filesystem_mention(prefix);
+    }
     let files = FILE_LIST.state().read().clone();
     if prefix.is_empty() {
         return files.into_iter().take(20).collect();
@@ -1128,6 +1135,111 @@ fn filter_files_for_mention(prefix: &str) -> Vec<String> {
     matches.sort_by_key(|f| !f.to_lowercase().starts_with(&prefix_lower));
     matches.truncate(20);
     matches
+}
+
+/// 路径式 `@` 补全：把 `prefix` 当作相对 cwd 的路径，实时列出目标目录下的
+/// 文件与子目录（目录带尾 `/`，便于逐级深入）。返回相对 cwd 的 POSIX 路径，
+/// 支持 `..` 访问 cwd 之外的目录。
+///
+/// - `@../`          → cwd 父目录下的所有条目
+/// - `@../sib/foo`   → 父目录 sibling 下以 `foo` 开头的条目
+/// - `@sub/dir/`     → cwd 下 sub/dir 的条目
+fn filter_filesystem_mention(prefix: &str) -> Vec<String> {
+    use std::path::Path;
+
+    const MAX: usize = 20;
+
+    let cwd = SERVICE_SNAPSHOT.state().read().cwd.clone();
+    if cwd.is_empty() {
+        return Vec::new();
+    }
+    let root = Path::new(&cwd);
+    if !root.is_dir() {
+        return Vec::new();
+    }
+    let base = root.join(prefix);
+
+    // 目录部分 + 文件名过滤：以 `/` 结尾，或整体就是 `.`/`..` 时，整个 prefix 视为目录。
+    let (dir_path, name_filter) = if prefix.ends_with('/') {
+        (base.clone(), String::new())
+    } else {
+        let fname = base
+            .file_name()
+            .map(|s| s.to_string_lossy().to_string())
+            .unwrap_or_default();
+        if fname.is_empty() || fname == "." || fname == ".." {
+            (base.clone(), String::new())
+        } else {
+            let d = base
+                .parent()
+                .map(|p| p.to_path_buf())
+                .unwrap_or_else(|| base.clone());
+            (d, fname)
+        }
+    };
+
+    // canonicalize 解析 `..`/`.`/符号链接，得到真实目录与根路径，再做相对路径换算。
+    let (dir_real, root_real) = match (dir_path.canonicalize(), root.canonicalize()) {
+        (Ok(d), Ok(r)) => (d, r),
+        _ => return Vec::new(),
+    };
+    if !dir_real.is_dir() {
+        return Vec::new();
+    }
+
+    let mut out: Vec<String> = Vec::new();
+    let entries = match std::fs::read_dir(&dir_real) {
+        Ok(it) => it,
+        Err(_) => return Vec::new(),
+    };
+    // 目录相对 root 的路径（如 `..`、`sub`、`../../`）；条目名拼接在其后，
+    // 这样父目录中的 cwd 自身（root）也能正确显示为 `../project/`。
+    let dir_rel = rel_path_from(&root_real, &dir_real);
+    for entry in entries.flatten() {
+        if out.len() >= MAX {
+            break;
+        }
+        let fname = match entry.file_name().into_string() {
+            Ok(s) => s,
+            Err(_) => continue,
+        };
+        if !name_filter.is_empty()
+            && !fname
+                .to_lowercase()
+                .starts_with(&name_filter.to_lowercase())
+        {
+            continue;
+        }
+        let mut rel = dir_rel.join(&fname);
+        if entry.path().is_dir() {
+            rel.push("");
+        }
+        let s = rel.to_string_lossy().replace('\\', "/");
+        if !s.is_empty() {
+            out.push(s);
+        }
+    }
+    out.sort();
+    out.truncate(MAX);
+    out
+}
+
+/// 计算 `target` 相对 `root` 的路径（两者都应为规范化后的绝对路径）。
+fn rel_path_from(root: &std::path::Path, target: &std::path::Path) -> std::path::PathBuf {
+    let root_c: Vec<_> = root.components().collect();
+    let target_c: Vec<_> = target.components().collect();
+    let mut common = 0;
+    while common < root_c.len() && common < target_c.len() && root_c[common] == target_c[common] {
+        common += 1;
+    }
+    let mut out = std::path::PathBuf::new();
+    for _ in common..root_c.len() {
+        out.push("..");
+    }
+    for c in &target_c[common..] {
+        out.push(c.as_os_str());
+    }
+    out
 }
 
 /// 根据 editor 当前文本和光标更新 @mention / slash 提示状态。

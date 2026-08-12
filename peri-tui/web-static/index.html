@@ -131,7 +131,9 @@
             #input-bar { position: relative; border-top: 1px solid var(--border); padding: 8px 12px;
                          flex-shrink: 0; }
             #input-row { display: flex; gap: 8px; align-items: flex-end; }
-            #prompt-input { flex: 1; resize: none; min-height: 40px; max-height: 200px; font-family: var(--mono); }
+            /* 输入框：默认 2 行（40px）；点“展开”放大到 40 行（640px，13px 等宽字体），点“收起”缩回 2 行 */
+            #prompt-input { flex: 1; resize: none; min-height: 40px; max-height: 640px; font-family: var(--mono); }
+            #prompt-input.expanded { height: 640px; }
             #input-meta { display: flex; gap: 12px; margin-top: 6px; font-size: 11px; color: var(--dim);
                           align-items: center; }
             #model-select { max-width: 220px; }
@@ -139,7 +141,7 @@
                                 user-select: none; }
             #input-meta input[type="checkbox"] { accent-color: var(--accent); cursor: pointer; }
 
-            /* ── 输入补全弹层（? 模糊搜索 / @ 路径 / / 命令）── */
+            /* ── 输入补全弹层（# 模糊搜索 / @ 路径 / / 命令）── */
             #completion-popup { position: absolute; left: 12px; right: 12px; bottom: 100%;
                                 max-height: 220px; overflow-y: auto; background: var(--panel2);
                                 border: 1px solid var(--border); border-radius: 6px; font-size: 12px;
@@ -280,6 +282,12 @@
             #confirm-box .box { background: var(--panel); border: 1px solid var(--border); border-radius: 8px;
                                 padding: 16px; min-width: 320px; }
             #confirm-box .box .acts { display: flex; justify-content: flex-end; gap: 8px; margin-top: 12px; }
+            /* 断链重连失败 → inactive 弹窗（页面级弹窗，不影响其他浏览器 tab）*/
+            #reconnect-box { position: fixed; inset: 0; background: rgba(0,0,0,0.5); display: none;
+                             align-items: center; justify-content: center; z-index: 100; }
+            #reconnect-box .box { background: var(--panel); border: 1px solid var(--border); border-radius: 8px;
+                                  padding: 16px; min-width: 320px; }
+            #reconnect-box .box .acts { display: flex; justify-content: flex-end; gap: 8px; margin-top: 12px; }
             #dir-box { position: fixed; inset: 0; background: rgba(0,0,0,0.5); display: none;
                        align-items: center; justify-content: center; z-index: 105; }
             #dir-box .box { background: var(--panel); border: 1px solid var(--border); border-radius: 8px;
@@ -314,6 +322,24 @@
                                           cursor: pointer; font-size: 13px; }
             #ask-box .acts { display: flex; justify-content: flex-end; gap: 8px; margin-top: 14px;
                              flex-wrap: wrap; }
+            #help-box { position: fixed; inset: 0; background: rgba(0,0,0,0.5); display: none;
+                        align-items: center; justify-content: center; z-index: 20; }
+            #help-box .box { background: var(--panel); border: 1px solid var(--border); border-radius: 8px;
+                             width: min(760px, 92vw); max-height: 84vh; display: flex; flex-direction: column;
+                             padding: 16px 18px; }
+            #help-body { overflow-y: auto; font-size: 13px; line-height: 1.65; color: var(--fg);
+                         padding-right: 4px; }
+            #help-body h3 { font-size: 14px; margin: 16px 0 6px; color: var(--accent);
+                            border-bottom: 1px solid var(--border); padding-bottom: 3px; }
+            #help-body h3:first-child { margin-top: 0; }
+            #help-body p { margin: 4px 0; }
+            #help-body table { border-collapse: collapse; width: 100%; margin: 6px 0; }
+            #help-body th, #help-body td { text-align: left; padding: 4px 8px;
+                                           border-bottom: 1px solid var(--border); vertical-align: top; }
+            #help-body th { color: var(--dim); font-weight: 600; white-space: nowrap; }
+            #help-body code { background: var(--panel2); border-radius: 4px; padding: 1px 5px;
+                              font-family: var(--mono); font-size: 12px; white-space: nowrap; }
+            #help-box .acts { display: flex; justify-content: flex-end; gap: 8px; padding-top: 12px; }
         </style>
     </head>
     <body>
@@ -345,6 +371,7 @@
                     <button class="btn" id="btn-rename">重命名</button>
                     <button class="btn" id="btn-export">导出</button>
                     <button class="btn danger" id="btn-delete">删除</button>
+                    <button class="btn" id="btn-help" title="使用说明">帮助</button>
                     <button class="btn" id="btn-toggle-scroll" title="自动滚动到底部：开/关"></button>
                     <button class="btn" id="btn-toggle-right" title="折叠/展开右栏">»</button>
                 </div>
@@ -364,6 +391,7 @@
                     <div id="completion-popup"></div>
                     <div id="input-row">
                         <textarea id="prompt-input" placeholder="输入消息…（Shift+Enter / Alt+Enter 换行，Enter 发送）"></textarea>
+                        <button class="btn" id="btn-expand-input" title="展开输入框">⤢</button>
                         <button class="btn primary" id="btn-send">发送</button>
                     </div>
                     <div id="input-meta">
@@ -457,6 +485,12 @@
             <div class="acts"><button class="btn" id="confirm-no">取消</button>
             <button class="btn danger" id="confirm-yes">确认</button></div>
         </div></div>
+        <div id="reconnect-box"><div class="box">
+            <div style="font-weight:600;font-size:15px;margin-bottom:6px">连接已断开</div>
+            <div id="reconnect-text" style="font-size:13px;color:var(--dim)">多次自动重连失败，当前处于未连接状态</div>
+            <div class="acts"><button class="btn" id="reconnect-close">关闭</button>
+            <button class="btn primary" id="reconnect-yes">重连</button></div>
+        </div></div>
         <div id="dir-box"><div class="box">
             <div style="font-weight:600;margin-bottom:10px">打开目录</div>
             <div class="dir-row">
@@ -472,6 +506,11 @@
             <div class="ask-body" id="ask-body"></div>
             <div class="acts" id="ask-acts"></div>
         </div></div>
+        <div id="help-box"><div class="box">
+            <div style="font-weight:600;font-size:15px;margin-bottom:4px">Perihelion Web 客户端使用说明</div>
+            <div id="help-body"></div>
+            <div class="acts"><button class="btn primary" id="help-close">知道了</button></div>
+        </div></div>
 
         <script>
         "use strict";
@@ -480,6 +519,8 @@
             ws: null, nextId: 1, pending: new Map(), notifHandlers: {}, reqHandlers: {},
             reconnectTimer: null,
             connect() {
+                // inactive：用户已选择关闭弹窗不再重连（手动"重连"按钮会先复位 inactive）
+                if (State.inactive) return;
                 // 已有连接（连接中/已连接）时不重复建连；接管/手动重连前先清掉自动重连定时器
                 if (this.ws && (this.ws.readyState === 0 || this.ws.readyState === 1)) return;
                 if (this.reconnectTimer) { clearTimeout(this.reconnectTimer); this.reconnectTimer = null; }
@@ -499,6 +540,10 @@
                     State.occupied = false;
                     State.takeoverRequested = false;
                     State.busyPending = false;
+                    State.reconnectAttempts = 0;
+                    State.inactive = false;
+                    // 手动"重连"成功时清掉残留弹窗（防御：正常流程中弹窗只出现在 inactive）
+                    $("reconnect-box").style.display = "none";
                     this.onOpen && this.onOpen();
                 };
                 ws.onclose = () => {
@@ -515,10 +560,26 @@
                     State.cancelRequested = false;
                     State.curUser = null; State.curAssistant = null; State.lastAppend = null;
                     renderPromptState();
-                    // 被占用确认框弹出期间暂停自动重连：等用户选择接管/取消后再手动重连
-                    if (!State.busyPending) {
+                    // ── 重连策略 ──
+                    // ① 占用确认框弹出期间：暂停自动重连（等用户决策后由 onSessionBusy 手动触发）
+                    if (State.busyPending) return;
+                    // ② 被动等待占用方离开（用户已取消接管）：保持后台重连
+                    if (State.occupied) {
                         this.reconnectTimer = setTimeout(() => this.connect(), 3000);
+                        return;
                     }
+                    // ③ 用户已选择"关闭"inactive 弹窗：不再发起任何自动重连
+                    if (State.inactive) return;
+                    // ④ 普通断链：自动重连最多 3 次（第 1 次立即、之后每 3 秒），全失败 → inactive 弹窗
+                    if (State.reconnectAttempts >= 3) {
+                        State.inactive = true;
+                        setConn("连接失败", false);
+                        $("reconnect-box").style.display = "flex";
+                        return;
+                    }
+                    State.reconnectAttempts += 1;
+                    const delay = State.reconnectAttempts === 1 ? 0 : 3000;
+                    this.reconnectTimer = setTimeout(() => this.connect(), delay);
                 };
                 ws.onerror = () => { if (this.ws === ws) setConn("连接错误", false); };
                 ws.onmessage = (ev) => {
@@ -851,7 +912,7 @@
             // 输入补全
             completion: null,           // { kind, start, prefixLen, items, index }
             availableCommands: BUILTIN_COMMANDS.map((c) => ({ ...c })),  // 兜底内置；通知到达时替换
-            workspaceFiles: [],         // ? 模糊搜索的缓存文件列表
+            workspaceFiles: [],         // # 模糊搜索的缓存文件列表
             workspaceFilesCwd: null,    // 缓存对应的 cwd（cwd 变更时重拉）
             // 任务运行态：忙时提交分流到 suspend 队列（服务端持久化，队列面板驱动）
             prompting: false,           // 派生：inFlightPrompts > 0 || queue.running != null
@@ -875,6 +936,9 @@
             occupied: false,            // 连接被其他客户端占用（占用方离开、重连成功后复位）
             takeoverRequested: false,   // 用户已确认强制接管：下次重连携带 ?takeover=1
             busyPending: false,         // 占用确认框已弹出，等待用户决策期间暂停自动重连
+            // 断链重连：自动重连最多 3 次（第 1 次立即，之后每 3 秒），全失败进入 inactive
+            reconnectAttempts: 0,       // 已尝试的自动重连次数（成功连接时清零）
+            inactive: false,            // 进入 inactive：不再自动重连（弹窗关闭后保持，仅手动重连可复位）
             // 变更面板：git status 清单 + diff 视图状态（右栏"变更"tab）
             changes: [],                // peri/git_status 返回的修改清单
             diffOpen: false,            // diff 视图是否打开（覆盖变更列表）
@@ -960,6 +1024,50 @@
             // 初始以当前活跃目录为 base；"./" 时省略 path（服务端返回活跃目录）
             const path = State.currentCwd && State.currentCwd !== "." ? State.currentCwd : null;
             await navDir(path);
+        }
+
+        // ═══════════════ 帮助（使用说明弹窗）═══════════════
+        function openHelp() {
+            const body = $("help-body");
+            body.innerHTML = `
+            <h3>快速输入</h3>
+            <table>
+                <tr><th>输入</th><th>说明</th></tr>
+                <tr><td><code>Enter</code></td><td>发送消息；<code>Shift+Enter</code> / <code>Alt+Enter</code> 换行</td></tr>
+                <tr><td><code>/</code>（行首）</td><td>命令补全：<code>/help</code>、<code>/clear</code>、<code>/compact</code>、<code>/context</code>、<code>/mode</code> 等（含 skills）</td></tr>
+                <tr><td><code>@</code></td><td>文件路径补全：<code>@auth</code> 匹配文件名；<code>@sub/</code> 逐级深入子目录；<code>@../</code> 访问上级目录</td></tr>
+                <tr><td><code>@path#L10</code></td><td>行号引用（编辑器"复制引用"自动生成，支持 <code>@path#L10-20</code> 区间）</td></tr>
+                <tr><td><code>#</code></td><td>模糊文件搜索（如 <code>#main</code>），选中后插入 <code>@路径</code></td></tr>
+                <tr><td><code>↑</code>/<code>↓</code></td><td>光标位于首/末行时浏览输入历史</td></tr>
+            </table>
+            <h3>补全弹窗</h3>
+            <table>
+                <tr><th>按键</th><th>作用</th></tr>
+                <tr><td><code>↑</code>/<code>↓</code></td><td>选择候选</td></tr>
+                <tr><td><code>Tab</code> / <code>Enter</code></td><td>确认选中项</td></tr>
+                <tr><td><code>Esc</code></td><td>关闭补全</td></tr>
+            </table>
+            <h3>任务控制</h3>
+            <table>
+                <tr><th>按键</th><th>作用</th></tr>
+                <tr><td><code>Esc</code></td><td>停止当前任务；空闲时取消输入焦点</td></tr>
+                <tr><td><code>Ctrl+C</code> / <code>Cmd+C</code></td><td>任务运行中（且未选中文本）停止</td></tr>
+            </table>
+            <h3>会话管理（左侧栏）</h3>
+            <p><code>+ 新建</code> 创建会话；<code>隐藏</code> / 重命名 / 导出（JSON / Markdown）/ 删除；搜索框过滤会话；<code>显示已隐藏的会话</code> 开关。</p>
+            <p>工作区下拉切换目录；<code>打开目录</code> 浏览并切换到任意目录（支持 <code>..</code> 上级目录）。</p>
+            <h3>输出区</h3>
+            <p>请求标题可<strong>双击跳转</strong>到对应输出位置；选中 Agent 输出自动关联请求标题；自动滚动开关；思考结果可展开/折叠。</p>
+            <h3>右栏（文件 / 变更）</h3>
+            <p><strong>文件</strong>：文件树（文件名搜索、刷新）；点击文件在编辑器打开并编辑；<code>复制引用</code> 生成 <code>@path#L10-20</code>；<code>⤓</code> 下载文件。</p>
+            <p><strong>变更</strong>：Git 变更列表（查看 diff / 暂存 / 取消暂存）；<code>提交</code> 提交已暂存更改；下方任务队列（<code>▶ 开始</code> 执行 ACTIVE 队列、清空 SUSPEND）。</p>
+            <h3>连接</h3>
+            <p>右下角连接状态指示；会话被其他客户端占用时可点击<strong>强制接管</strong>；断线自动重连。</p>`;
+            $("help-box").style.display = "flex";
+        }
+
+        function closeHelp() {
+            $("help-box").style.display = "none";
         }
 
         async function navDir(path) {
@@ -2106,7 +2214,7 @@
             } catch (e) { toast("切换失败: " + (e && e.message)); }
         }
 
-        // ═══════════════ 输入补全（? 模糊 / @ 路径 / 行首 / 命令）═══════════════
+        // ═══════════════ 输入补全（# 模糊 / @ 路径 / 行首 / 命令）═══════════════
         // 子序列模糊匹配：query 是 text 的子序列时返回分数（越高越靠前），否则 null。
         function fuzzyScore(query, text) {
             const q = String(query).toLowerCase();
@@ -2129,16 +2237,20 @@
             return score;
         }
 
-        // 检测光标前是否处于补全语境：最近触发符 ? / @，或行首 / 命令。
+        // 检测光标前是否处于补全语境：最近触发符 # / @，或行首 / 命令。
         // 返回 { kind, start, prefix } 或 null。前缀含空格视为中断。
         function detectTrigger(value, caret) {
             const before = value.slice(0, caret);
             const lineStart = before.lastIndexOf("\n") + 1;
             const line = before.slice(lineStart);
             let trig = null;
-            const qi = before.lastIndexOf("?");
+            const hi = before.lastIndexOf("#");
             const ai = before.lastIndexOf("@");
-            if (qi > -1 && qi >= ai) trig = { kind: "fuzzy", start: qi, prefix: before.slice(qi + 1) };
+            // # 触发模糊搜索；但 `@path#L10` 行号引用中的 # 属于 @ token
+            // （两者之间无空白），不触发模糊，保持 @ 模式。
+            const hashInAtToken = hi > -1 && ai > -1 && hi > ai
+                && !/\s/.test(before.slice(ai + 1, hi));
+            if (hi > -1 && !hashInAtToken && hi >= ai) trig = { kind: "fuzzy", start: hi, prefix: before.slice(hi + 1) };
             else if (ai > -1) trig = { kind: "at", start: ai, prefix: before.slice(ai + 1) };
             if (line.startsWith("/") && !/\s/.test(line)) {
                 const slash = { kind: "slash", start: lineStart, prefix: line.slice(1) };
@@ -2148,7 +2260,7 @@
             return trig;
         }
 
-        // 拉取（并缓存）当前 cwd 的文件列表，供 ? 模糊搜索使用。
+        // 拉取（并缓存）当前 cwd 的文件列表，供 # 模糊搜索使用。
         async function loadWorkspaceFiles() {
             if (State.workspaceFilesCwd === State.currentCwd) return;
             try {
@@ -2183,15 +2295,48 @@
                 openCompletion("fuzzy", trig,
                     scored.map((x) => ({ label: x.p, insert: "@" + x.p })));
             } else {
+                // @ 路径补全：路径式前缀（含 / 或以 .. 开头，如 @../、@sub/）把目录部分
+                // 传给 session/list_files 的 path（后端支持 .. 全盘浏览），文件名部分做过滤；
+                // 目录条目带尾 / 便于逐级深入。普通前缀保持 cwd 内递归列举（仅文件）。
                 let entries = [];
-                try {
-                    const res = await Acp.rpc("session/list_files",
-                        { cwd: State.currentCwd, name_filter: trig.prefix, max_depth: 8 }, "list_files");
-                    entries = (res.entries || []).filter((e) => !e.is_dir).slice(0, 10);
-                } catch { entries = []; }
+                let dirPrefix = "";   // 用于显示/插入的目录前缀（如 "../"、"sub/"）
+                let listPath;         // 传给 session/list_files 的 path（undefined = cwd）
+                let nameFilter = "";
+                const p = trig.prefix;
+                if (p.includes("/") || p.startsWith("..")) {
+                    if (p.endsWith("/")) {
+                        dirPrefix = p;
+                        listPath = p;
+                    } else {
+                        const slash = p.lastIndexOf("/");
+                        if (slash === -1) {
+                            // 仅 ".."（无尾 / 无文件名）
+                            dirPrefix = p + "/";
+                            listPath = p;
+                        } else {
+                            dirPrefix = p.slice(0, slash + 1);
+                            listPath = p.slice(0, slash) || undefined;
+                            nameFilter = p.slice(slash + 1);
+                        }
+                    }
+                    try {
+                        const res = await Acp.rpc("session/list_files",
+                            { cwd: State.currentCwd, path: listPath, name_filter: nameFilter, max_depth: 1 }, "list_files");
+                        entries = (res.entries || []).slice(0, 10);
+                    } catch { entries = []; }
+                } else {
+                    try {
+                        const res = await Acp.rpc("session/list_files",
+                            { cwd: State.currentCwd, name_filter: trig.prefix, max_depth: 8 }, "list_files");
+                        entries = (res.entries || []).filter((e) => !e.is_dir).slice(0, 10);
+                    } catch { entries = []; }
+                }
                 if (!entries.length) { closeCompletion(); return; }
                 openCompletion("at", trig,
-                    entries.map((e) => ({ label: e.path, insert: "@" + e.path })));
+                    entries.map((e) => {
+                        const label = dirPrefix + e.path + (e.is_dir ? "/" : "");
+                        return { label, insert: "@" + label };
+                    }));
             }
         }
 
@@ -2223,7 +2368,7 @@
             }
         }
 
-        // 选中项替换 [start, trigger+prefix) 为 insert（?query → @path）。
+        // 选中项替换 [start, trigger+prefix) 为 insert（#query → @path）。
         function acceptCompletion(i) {
             const c = State.completion;
             if (!c) return;
@@ -2432,6 +2577,14 @@
                 if (State.prompting) sendCancel();
                 else sendPrompt();
             };
+            // 输入框展开/收起：默认 2 行，点“展开”放大到 40 行，再点“收起”缩回 2 行
+            const btnExpandInput = $("btn-expand-input");
+            btnExpandInput.onclick = () => {
+                const expanded = $("prompt-input").classList.toggle("expanded");
+                btnExpandInput.textContent = expanded ? "⤡" : "⤢";
+                btnExpandInput.title = expanded ? "收起输入框（回到 2 行）" : "展开输入框（40 行）";
+                $("prompt-input").focus();
+            };
             // 自动滚动开关：切换主开关并持久化；重新开启时立即滚到最新输出
             const btnScroll = $("btn-toggle-scroll");
             function renderScrollToggle() {
@@ -2497,6 +2650,8 @@
                 if (e.key === "Escape") {
                     // AskUser/权限模态框优先：Esc 等价取消
                     if (askActive) { $("ask-acts").querySelector(".btn").click(); return; }
+                    // 帮助弹窗：Esc 关闭
+                    if ($("help-box").style.display !== "none") { closeHelp(); return; }
                     if (State.completion) { closeCompletion(); return; }
                     if (State.prompting) { e.preventDefault(); sendCancel(); }
                     else if (document.activeElement === $("prompt-input")) $("prompt-input").blur();
@@ -2525,6 +2680,8 @@
             $("btn-rename").onclick = () => State.currentId && renameSession(State.currentId);
             $("btn-export").onclick = () => State.currentId && exportSession(State.currentId);
             $("btn-delete").onclick = () => State.currentId && deleteSession(State.currentId);
+            $("btn-help").onclick = openHelp;
+            $("help-close").onclick = closeHelp;
             // ── 被占用状态下点击连接状态 → 重新发起强制接管 ──
             $("conn-status").style.cursor = State.occupied ? "pointer" : "default";
             $("conn-status").onclick = () => {
@@ -2577,6 +2734,17 @@
             });
             // ── 任务队列面板（右栏下区）：开始/折叠按钮 ──
             $("btn-queue-run").onclick = () => queueRun();
+            // ── inactive 弹窗：重连 / 关闭（关闭后不再自动重连）──
+            $("reconnect-yes").onclick = () => {
+                $("reconnect-box").style.display = "none";
+                State.inactive = false;          // 复位 inactive 以放行 connect()
+                State.reconnectAttempts = 0;     // 手动重连重新走 3 次尝试流程
+                Acp.connect();
+            };
+            $("reconnect-close").onclick = () => {
+                // 仅关闭弹窗：State.inactive 保持 true，此后不再发起任何 websocket 重连
+                $("reconnect-box").style.display = "none";
+            };
             $("btn-queue-collapse").onclick = () => {
                 State.queueCollapsed = !State.queueCollapsed;
                 localStorage.setItem("peri.queueCollapsed", State.queueCollapsed ? "1" : "0");

@@ -132,6 +132,11 @@ impl SessionQueueStore {
 /// - `EndTurn` / `end_turn` + ok：running 项执行成功 → 移除；active 非空 → 取第一个标记 running 并返回。
 /// - `Cancelled` / 出错：running 项去标记留在 active，不排空（agent 空闲）。
 ///
+/// 不变式：running 项始终保留在 active 中，仅当它自身 turn 完成时移除（与
+/// `queue/run` 的"running 条目仍在 active"一致）。前端按此不变式从 active 中
+/// 查找 running 项展示"运行中"文本、并逐条展示剩余队列；若 advance 时把下一
+/// 条移出 active，第一条完成后 ACTIVE 列表会整体清空（显示 bug）。
+///
 /// stop_reason 兼容两种约定：进程内 `maybe_advance` 从 PromptResponse JSON 取
 /// 真实 wire 值（`#[serde(rename_all = "snake_case")]` → `"end_turn"`）；stdio
 /// drain 从 `PromptStopReason` 映射为 `"EndTurn"`（PascalCase）。
@@ -148,9 +153,12 @@ pub fn decide_advance(stop_reason: &str, result_ok: bool, q: &mut SessionQueue) 
     if q.active.is_empty() {
         return None;
     }
-    let next = q.active.remove(0);
-    q.running = Some(next.id.clone());
-    Some(next.text)
+    // 取第一个标记 running：条目保留在 active（完成时才移除），保证
+    // 前端 ACTIVE 列表逐条递减而非整体清空。
+    let next = q.active.first().expect("active checked non-empty");
+    let (next_id, text) = (next.id.clone(), next.text.clone());
+    q.running = Some(next_id);
+    Some(text)
 }
 
 /// 进程内 drain：prompt 任务结束后调用。按 `decide_advance` 更新队列并广播
@@ -172,7 +180,20 @@ pub async fn maybe_advance(
     let next = {
         let store = cfg.queue_store.clone();
         let mut q = store.get(session_id).await;
+        let active_before: Vec<String> = q.active.iter().map(|i| i.id.clone()).collect();
+        let running_before = q.running.clone();
         let next = decide_advance(&stop_reason, ok, &mut q);
+        let active_after: Vec<String> = q.active.iter().map(|i| i.id.clone()).collect();
+        tracing::info!(
+            session_id,
+            %stop_reason,
+            ok,
+            running_before = ?running_before,
+            active_before = ?active_before,
+            active_after = ?active_after,
+            next = ?next,
+            "queue drain: maybe_advance decision"
+        );
         // 变更（移除/去标记）仅在有 running 时发生；始终以 update 回写保证一致
         let q2 = store.update(session_id, |cur| { *cur = q.clone(); }).await;
         send_queue_update(transport.as_ref(), session_id, &q2).await;

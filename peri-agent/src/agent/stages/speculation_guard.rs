@@ -115,19 +115,19 @@ pub(super) fn observe_tool_round(
     if state.warned_level < 1 && state.speculation_rounds >= n1 {
         let text = if speculation_hit {
             format!(
-                "已连续 {} 轮推测深挖无新证据；若症状来自运行时环境（剪贴板/权限/外部进程），应立即 AskUserQuestion",
+                "已连续 {} 轮推测深挖无新证据；若症状来自运行时环境（剪贴板/权限/外部进程），应立即以文本形式向用户提问",
                 state.speculation_rounds
             )
         } else {
             format!(
-                "已连续 {} 轮工具调用无进展（结果出错）；应切换路径：AskUserQuestion 或换实证方法",
+                "已连续 {} 轮工具调用无进展（结果出错）；应切换路径：向用户提问或换实证方法",
                 state.speculation_rounds
             )
         };
         inject_reminder(ctx, text);
         state.warned_level = 1;
     } else if state.warned_level < 2 && state.speculation_rounds >= n1 + L2_OFFSET {
-        let text = "应停止静态追查：AskUserQuestion 获取运行时信息，或向用户汇报现状";
+        let text = "应停止静态追查：以文本形式向用户提问获取运行时信息，或向用户汇报现状";
         inject_reminder(ctx, text.to_string());
         state.warned_level = 2;
     }

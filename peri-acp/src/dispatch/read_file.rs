@@ -72,14 +72,22 @@ mod tests {
     }
 
     #[test]
-    fn test_read_file_穿越防护与不存在() {
+    fn test_read_file_路径解析与不存在() {
         let dir = tempfile::TempDir::new().unwrap();
-        make_tree(dir.path());
+        let cwd = dir.path().join("project");
+        make_tree(&cwd);
+        std::fs::write(dir.path().join("sibling.txt"), "sib").unwrap();
 
-        // 逃逸 cwd 的路径
-        assert!(read_file(dir.path().to_str().unwrap(), "../etc/passwd", None, None).is_err());
+        // 绝对路径仍被拒绝（相对 cwd 解析是唯一入口）
+        assert!(read_file(cwd.to_str().unwrap(), "/etc/hostname", None, None).is_err());
+        // 允许 `..` 逃逸读取父目录内容
+        let value = read_file(cwd.to_str().unwrap(), "../sibling.txt", None, None).unwrap();
+        assert!(
+            value["content"].as_str().unwrap().contains("sib"),
+            ".. 逃逸读取应成功"
+        );
         // 不存在的文件
-        assert!(read_file(dir.path().to_str().unwrap(), "nope.rs", None, None).is_err());
+        assert!(read_file(cwd.to_str().unwrap(), "nope.rs", None, None).is_err());
     }
 
     #[test]

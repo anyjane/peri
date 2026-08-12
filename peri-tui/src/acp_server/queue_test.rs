@@ -62,7 +62,44 @@ fn decide_advance_no_running_marker_starts_first_on_end_turn() {
     let next = decide_advance("EndTurn", true, &mut q);
     assert_eq!(next.as_deref(), Some("first"));
     assert_eq!(q.running.as_deref(), Some("a1"));
+    // 不变式：running 项保留在 active（完成时才移除），ACTIVE 列表逐条递减
+    assert_eq!(q.active.len(), 2);
+    assert!(q.active.iter().any(|i| i.id == "a1"), "running 项应保留在 active");
+}
+
+#[test]
+fn decide_advance_keeps_next_item_in_active() {
+    // 回归：第一条完成后，下一条标记 running 但必须保留在 active，
+    // 否则前端 ACTIVE 列表在第一条完成时整体清空（"同时消失" bug）。
+    let mut q = SessionQueue {
+        active: vec![
+            QueueItem { id: "a1".into(), text: "first".into(), created_at: 1 },
+            QueueItem { id: "a2".into(), text: "second".into(), created_at: 2 },
+            QueueItem { id: "a3".into(), text: "third".into(), created_at: 3 },
+        ],
+        running: Some("a1".into()),
+        ..SessionQueue::default()
+    };
+    let next = decide_advance("EndTurn", true, &mut q);
+    assert_eq!(next.as_deref(), Some("second"));
+    assert_eq!(q.running.as_deref(), Some("a2"));
+    assert!(!q.active.iter().any(|i| i.id == "a1"), "已完成的 a1 应移除");
+    assert_eq!(q.active.len(), 2, "a2 标记 running 后应仍在 active，a3 紧随其后");
+    assert!(q.active.iter().any(|i| i.id == "a2"));
+    assert!(q.active.iter().any(|i| i.id == "a3"));
+
+    // 第二条完成：仅移除 a2，a3 仍在 active
+    let next = decide_advance("EndTurn", true, &mut q);
+    assert_eq!(next.as_deref(), Some("third"));
+    assert_eq!(q.running.as_deref(), Some("a3"));
     assert_eq!(q.active.len(), 1);
+    assert!(q.active.iter().any(|i| i.id == "a3"));
+
+    // 第三条完成：清空
+    let next = decide_advance("EndTurn", true, &mut q);
+    assert_eq!(next, None);
+    assert!(q.running.is_none());
+    assert!(q.active.is_empty());
 }
 
 #[test]
