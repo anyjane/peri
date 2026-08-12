@@ -1,0 +1,322 @@
+<!doctype html>
+<html lang="zh-CN">
+    <head>
+        <meta charset="UTF-8" />
+        <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+        <title>Peri Daemon</title>
+        <style>
+            * { margin: 0; padding: 0; box-sizing: border-box; }
+            :root {
+                --bg: #16161e; --panel: #1e1e28; --panel2: #262633; --border: #33334a;
+                --fg: #e0e0e6; --dim: #8a8a99; --accent: #74c0fc; --ok: #51cf66; --err: #ff6b6b;
+                --warn: #ffd43b; --mono: ui-monospace, SFMono-Regular, Menlo, monospace;
+            }
+            html, body { height: 100%; }
+            body {
+                font-family: system-ui, sans-serif; font-size: 14px; color: var(--fg);
+                background: var(--bg); overflow-y: auto; padding: 24px;
+            }
+            .wrap { max-width: 860px; margin: 0 auto; display: flex; flex-direction: column; gap: 20px; }
+            h1 { font-size: 20px; display: flex; align-items: baseline; gap: 10px; }
+            h1 .sub { font-size: 12px; color: var(--dim); font-weight: 400; }
+            h2 { font-size: 14px; color: var(--accent); margin-bottom: 10px; }
+            .card {
+                background: var(--panel); border: 1px solid var(--border); border-radius: 8px;
+                padding: 14px 16px;
+            }
+            .btn {
+                background: var(--panel2); color: var(--fg); border: 1px solid var(--border);
+                border-radius: 4px; padding: 4px 12px; cursor: pointer; font-size: 13px; white-space: nowrap;
+            }
+            .btn:hover { background: #33334a; }
+            .btn.primary { background: #2f4a66; border-color: #4a6a8a; }
+            .btn.primary:hover { background: #3a5a7a; }
+            .btn.danger { background: #5c2a2a; border-color: #8a4a4a; }
+            .btn.danger:hover { background: #6d3333; }
+            .btn:disabled { opacity: .5; cursor: not-allowed; }
+            .form-row { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
+            .form-row + .form-row { margin-top: 8px; }
+            label { font-size: 12px; color: var(--dim); width: 56px; flex-shrink: 0; }
+            input[type="text"] {
+                flex: 1; min-width: 0; background: var(--panel2); color: var(--fg);
+                border: 1px solid var(--border); border-radius: 4px; padding: 6px 10px; font-size: 13px;
+                font-family: var(--mono);
+            }
+            input[type="text"]:focus { outline: none; border-color: var(--accent); }
+            table { width: 100%; border-collapse: collapse; font-size: 13px; }
+            th { text-align: left; color: var(--dim); font-weight: 600; font-size: 12px; padding: 4px 8px; border-bottom: 1px solid var(--border); }
+            td { padding: 6px 8px; border-bottom: 1px solid var(--border); vertical-align: middle; }
+            td.mono { font-family: var(--mono); font-size: 12px; color: var(--dim); word-break: break-all; }
+            tr.empty-row td { color: var(--dim); text-align: center; padding: 16px; }
+            .history-list { display: flex; flex-direction: column; }
+            .hist {
+                display: flex; align-items: center; gap: 10px; padding: 9px 10px;
+                border: 1px solid var(--border); border-radius: 6px; margin-bottom: 8px;
+                background: var(--panel2); cursor: pointer; transition: border-color .12s;
+            }
+            .hist:hover { border-color: var(--accent); }
+            .hist .name { font-weight: 600; }
+            .hist .cwd { font-family: var(--mono); font-size: 12px; color: var(--dim); flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+            .hist .meta { font-size: 11px; color: var(--dim); flex-shrink: 0; }
+            .hist .hint { font-size: 11px; color: var(--dim); flex-shrink: 0; border: 1px dashed var(--border); border-radius: 3px; padding: 1px 6px; }
+            .toast {
+                position: fixed; top: 16px; right: 16px; z-index: 50; max-width: 420px;
+                background: var(--panel2); border: 1px solid var(--border); border-radius: 6px;
+                padding: 10px 14px; font-size: 13px; box-shadow: 0 4px 14px rgba(0,0,0,.4); display: none;
+            }
+            .toast.err { border-color: #8a4a4a; color: var(--err); }
+            .toast.ok { border-color: #4a8a5a; color: var(--ok); }
+            /* 目录浏览弹窗 */
+            .modal-mask { position: fixed; inset: 0; background: rgba(0,0,0,.55); display: none; z-index: 40; align-items: center; justify-content: center; }
+            .modal-mask.open { display: flex; }
+            .modal {
+                background: var(--panel); border: 1px solid var(--border); border-radius: 8px;
+                width: 640px; max-width: 92vw; max-height: 78vh; display: flex; flex-direction: column;
+                box-shadow: 0 8px 30px rgba(0,0,0,.5);
+            }
+            .modal-head { padding: 10px 14px; border-bottom: 1px solid var(--border); display: flex; gap: 8px; align-items: center; }
+            .modal-head .path { flex: 1; font-family: var(--mono); font-size: 12px; color: var(--dim); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+            .modal-body { overflow-y: auto; padding: 6px; flex: 1; }
+            .dir-row { display: flex; align-items: center; gap: 8px; padding: 6px 10px; border-radius: 4px; cursor: pointer; font-size: 13px; }
+            .dir-row:hover { background: var(--panel2); }
+            .dir-row .dname { font-family: var(--mono); }
+            .dir-row .dpath { color: var(--dim); font-size: 11px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+            .dir-row.up { color: var(--accent); }
+            .status { font-size: 12px; color: var(--dim); }
+            .status.err { color: var(--err); }
+        </style>
+    </head>
+    <body>
+        <div class="wrap">
+            <h1>Peri Daemon <span class="sub">多会话 Web 服务 · 每个会话分配 <span id="url-prefix">/sessions/{id}</span> 子 URL</span></h1>
+
+            <div class="card">
+                <h2>新建会话</h2>
+                <div class="form-row">
+                    <label>目录</label>
+                    <input type="text" id="dir-input" placeholder="/绝对路径/项目目录" autocomplete="off" />
+                    <button class="btn" id="dir-browse">浏览</button>
+                    <button class="btn primary" id="create-btn">创建会话</button>
+                </div>
+                <div class="form-row">
+                    <label>名称</label>
+                    <input type="text" id="name-input" placeholder="留空 = 使用目录名" autocomplete="off" />
+                    <span class="status" id="create-status"></span>
+                </div>
+            </div>
+
+            <div class="card">
+                <h2>活跃会话 <span class="status" id="live-count"></span></h2>
+                <table>
+                    <thead><tr><th style="width:140px">名称</th><th>目录</th><th>子 URL</th><th style="width:80px"></th></tr></thead>
+                    <tbody id="live-body"></tbody>
+                </table>
+            </div>
+
+            <div class="card">
+                <h2>历史记录 <span class="status">最多 20 条 · 双击记录直接在该目录启动会话</span></h2>
+                <div class="history-list" id="history-list"></div>
+            </div>
+        </div>
+
+        <div class="modal-mask" id="dir-modal">
+            <div class="modal">
+                <div class="modal-head">
+                    <button class="btn" id="dir-up" title="上级目录">..</button>
+                    <span class="path" id="dir-current">/</span>
+                    <button class="btn" id="dir-choose">选择当前目录</button>
+                    <button class="btn" id="dir-cancel">取消</button>
+                </div>
+                <div class="modal-body" id="dir-list"></div>
+            </div>
+        </div>
+
+        <div class="toast" id="toast"></div>
+
+        <script>
+        "use strict";
+        const $ = (id) => document.getElementById(id);
+        const esc = (s) => String(s ?? "").replace(/[&<>"']/g, (c) =>
+            ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
+
+        let toastTimer = null;
+        function toast(msg, kind) {
+            const el = $("toast");
+            el.textContent = msg;
+            el.className = "toast " + (kind || "");
+            el.style.display = "block";
+            clearTimeout(toastTimer);
+            toastTimer = setTimeout(() => { el.style.display = "none"; }, 4000);
+        }
+
+        // ═══════════════ 加载 ═══════════════
+        async function loadAll() {
+            const [sessRes, histRes] = await Promise.all([
+                fetch("/api/sessions"), fetch("/api/history"),
+            ]);
+            const sess = await sessRes.json();
+            const hist = await histRes.json();
+            renderLive(sess.sessions || []);
+            renderHistory(hist.records || []);
+        }
+
+        function renderLive(sessions) {
+            $("live-count").textContent = `(${sessions.length})`;
+            const body = $("live-body");
+            if (!sessions.length) {
+                body.innerHTML = `<tr class="empty-row"><td colspan="4">暂无活跃会话，先在上方创建一个</td></tr>`;
+                return;
+            }
+            body.innerHTML = sessions.map((s) => `
+                <tr>
+                    <td>${esc(s.name)}</td>
+                    <td class="mono">${esc(s.cwd)}</td>
+                    <td class="mono"><a href="${esc(s.url)}" style="color:var(--accent)">${esc(s.url)}</a></td>
+                    <td><button class="btn danger" data-del="${esc(s.id)}">删除</button></td>
+                </tr>`).join("");
+        }
+
+        function renderHistory(records) {
+            const list = $("history-list");
+            if (!records.length) {
+                list.innerHTML = `<div class="hist" style="cursor:default;background:none"><span class="hint">（空）</span><span class="cwd">创建过的会话会保留在这里</span></div>`;
+                return;
+            }
+            list.innerHTML = records.map((r) => `
+                <div class="hist" data-cwd="${esc(r.cwd)}" data-name="${esc(r.name)}" title="双击：在 ${esc(r.cwd)} 启动会话">
+                    <span class="name">${esc(r.name)}</span>
+                    <span class="cwd">${esc(r.cwd)}</span>
+                    <span class="meta">${esc(r.lastUsedAt)}</span>
+                    <span class="hint">双击打开</span>
+                </div>`).join("");
+        }
+
+        // ═══════════════ 创建 / 删除 ═══════════════
+        async function createSession(cwd, name) {
+            const status = $("create-status");
+            status.textContent = "初始化会话（加载 provider/MCP/插件）…";
+            status.className = "status";
+            try {
+                const res = await fetch("/api/sessions", {
+                    method: "POST",
+                    headers: { "Content-Type": "application/json" },
+                    body: JSON.stringify({ cwd, name: name || undefined }),
+                });
+                const data = await res.json();
+                if (!res.ok) {
+                    throw new Error(data.error || ("HTTP " + res.status));
+                }
+                toast(`会话已就绪：${data.url}`, "ok");
+                status.textContent = "";
+                window.open(data.url, "_blank");
+                loadAll();
+            } catch (e) {
+                status.textContent = e.message || String(e);
+                status.className = "status err";
+                toast("创建失败：" + (e.message || e), "err");
+            }
+        }
+
+        async function deleteSession(id) {
+            if (!confirm("删除该会话？其历史记录也会一并清除。")) return;
+            const res = await fetch("/api/sessions/" + encodeURIComponent(id), { method: "DELETE" });
+            if (!res.ok) {
+                const data = await res.json().catch(() => ({}));
+                toast("删除失败：" + (data.error || ("HTTP " + res.status)), "err");
+                return;
+            }
+            toast("已删除", "ok");
+            loadAll();
+        }
+
+        // ═══════════════ 目录浏览 ═══════════════
+        let browsePath = "/";
+        const dirModal = $("dir-modal");
+
+        async function openDirBrowser() {
+            browsePath = $("dir-input").value.trim() || "/";
+            dirModal.classList.add("open");
+            await loadDirs();
+        }
+        async function loadDirs() {
+            $("dir-current").textContent = browsePath;
+            const list = $("dir-list");
+            try {
+                const res = await fetch("/api/list_dirs?path=" + encodeURIComponent(browsePath));
+                const data = await res.json();
+                if (!res.ok) throw new Error(data.error || ("HTTP " + res.status));
+                list.innerHTML = "";
+                if (data.parent) {
+                    list.innerHTML += `<div class="dir-row up" data-dir="${esc(data.parent)}"><span>⬆ 返回上级</span></div>`;
+                }
+                (data.dirs || []).forEach((d) => {
+                    list.innerHTML += `
+                        <div class="dir-row" data-dir="${esc(d.path)}">
+                            <span class="dname">📁 ${esc(d.name)}</span>
+                            <span class="dpath">${esc(d.path)}</span>
+                        </div>`;
+                });
+                if (!list.innerHTML) list.innerHTML = `<div class="dir-row" style="cursor:default"><span class="dpath">（空目录）</span></div>`;
+            } catch (e) {
+                list.innerHTML = `<div class="dir-row" style="cursor:default"><span class="status err">${esc(e.message)}</span></div>`;
+            }
+        }
+
+        // ═══════════════ 事件绑定 ═══════════════
+        $("create-btn").addEventListener("click", () => {
+            const cwd = $("dir-input").value.trim();
+            if (!cwd) { toast("请输入目录", "err"); return; }
+            createSession(cwd, $("name-input").value.trim());
+        });
+        $("dir-input").addEventListener("keydown", (e) => {
+            if (e.key === "Enter") {
+                e.preventDefault();
+                createSession($("dir-input").value.trim(), $("name-input").value.trim());
+            }
+        });
+        $("name-input").addEventListener("keydown", (e) => {
+            if (e.key === "Enter") {
+                e.preventDefault();
+                createSession($("dir-input").value.trim(), $("name-input").value.trim());
+            }
+        });
+        $("dir-browse").addEventListener("click", openDirBrowser);
+        $("dir-cancel").addEventListener("click", () => dirModal.classList.remove("open"));
+        $("dir-choose").addEventListener("click", () => {
+            $("dir-input").value = browsePath;
+            dirModal.classList.remove("open");
+        });
+        $("dir-up").addEventListener("click", () => {
+            const p = browsePath === "/" ? "/" : (browsePath.replace(/\/+$/, "") || "/");
+            const parent = p === "/" ? null : p.substring(0, p.lastIndexOf("/")) || "/";
+            browsePath = parent || "/";
+            loadDirs();
+        });
+        $("dir-list").addEventListener("click", (e) => {
+            const row = e.target.closest(".dir-row[data-dir]");
+            if (!row) return;
+            const d = row.dataset.dir;
+            if (row.classList.contains("up")) {
+                browsePath = d;
+            } else {
+                browsePath = d;
+            }
+            loadDirs();
+        });
+        $("dir-modal").addEventListener("click", (e) => {
+            if (e.target === dirModal) dirModal.classList.remove("open");
+        });
+        $("live-body").addEventListener("click", (e) => {
+            const btn = e.target.closest("[data-del]");
+            if (btn) deleteSession(btn.dataset.del);
+        });
+        $("history-list").addEventListener("dblclick", (e) => {
+            const row = e.target.closest(".hist[data-cwd]");
+            if (!row) return;
+            createSession(row.dataset.cwd, row.dataset.name);
+        });
+
+        loadAll();
+        </script>
+    </body>
+</html>

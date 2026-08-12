@@ -78,6 +78,19 @@ pub async fn ws_handler(
     Query(q): Query<WsQuery>,
     State(state): State<SessionState>,
 ) -> impl IntoResponse {
+    ws_handler_with_state(state, ws, q)
+}
+
+/// 显式 state 版本的 WS 升级（与 extractor 解耦）。
+///
+/// daemon 模式（`peri-daemon` 的多会话路由按 `/sessions/{id}` 查表）与
+/// 独立 web 模式共用：调用方拿到 session 的 [`SessionState`] 后直接调用，
+/// 无需为每个 PTY 实例单独嵌套一层 `with_state` 路由。
+pub fn ws_handler_with_state(
+    state: SessionState,
+    ws: WebSocketUpgrade,
+    q: WsQuery,
+) -> impl IntoResponse {
     ws.on_upgrade(move |socket| handle_socket(socket, q, state))
 }
 

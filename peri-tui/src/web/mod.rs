@@ -319,7 +319,10 @@ impl crate::acp_server::WorkspaceSwitch for WebWorkspaceSwitcher {
 }
 
 /// GET / —— 嵌入的 SPA 入口（Phase 1 骨架，全量前端后续步骤落地）。
-async fn index() -> impl IntoResponse {
+///
+/// `pub(crate)`：daemon 模式在 `/sessions/{id}` 复用同一 SPA（前端按
+/// `location.pathname` 推导 WS 端点，见 web-static/index.html）。
+pub(crate) async fn index() -> impl IntoResponse {
     (
         [
             (
@@ -342,12 +345,22 @@ async fn handle_ws_acp(
     uri: axum::http::Uri,
     ws: WebSocketUpgrade,
 ) -> impl IntoResponse {
+    handle_ws_acp_impl(state, uri, ws).await
+}
+
+/// WS 升级实现（与 extractor 解耦，daemon 模式按 session 查表后复用）。
+pub(crate) async fn handle_ws_acp_impl(
+    state: WebServerState,
+    uri: axum::http::Uri,
+    ws: WebSocketUpgrade,
+) -> axum::response::Response {
     // 前端确认接管后以 `?takeover=1` 重连：槽位被占用时强制踢出旧连接
     let takeover = uri
         .query()
         .map(|q| q.split('&').any(|kv| kv == "takeover=1"))
         .unwrap_or(false);
     ws.on_upgrade(move |socket| run_acp_ws(socket, state, takeover))
+        .into_response()
 }
 
 async fn run_acp_ws(mut socket: WebSocket, state: WebServerState, takeover: bool) {
@@ -471,11 +484,12 @@ async fn run_acp_ws(mut socket: WebSocket, state: WebServerState, takeover: bool
     }
 }
 
-/// 启动 Web 客户端服务（`peri web --client`）。
+/// 为单个工作目录构建完整的 web 会话服务器状态。
 ///
-/// 复用 stdio 初始化装配 [`AcpServerConfig`]，失败即快速退出（无 provider 时
-/// 与 `peri acp` 行为一致）。
-pub async fn run_web_server(cwd: String, host: String, port: u16) -> anyhow::Result<()> {
+/// 独立 web 模式（`peri web --client`）与 daemon 模式（每个 `/sessions/{id}`
+/// 一份）共用：校验并规范化 cwd → 装配 [`AcpServerConfig`] → 建 [`WebServerState`]
+/// → 注入 workspace 切换能力 → 写入配置槽位。
+pub async fn build_workspace_server(cwd: String) -> anyhow::Result<WebServerState> {
     // canonicalize 启动 cwd：workspace/list_dirs.current / workspace/open 返回
     // canonical 路径，前端按精确字符串过滤——symlink cwd（macOS /Users 等）下
     // 未规范化会导致「启动时创建的会话」在列表里消失（review C3）。
@@ -501,16 +515,32 @@ pub async fn run_web_server(cwd: String, host: String, port: u16) -> anyhow::Res
     }));
     *state.acp_config.lock().await = Some(acp_config);
 
+    Ok(state)
+}
+
+/// 独立 web 模式的 SPA 路由（`/` + `/ws/acp` + `/ws/pty`）。
+///
+/// daemon 模式不调用本函数（其 `/sessions/{id}/*` 路由在 daemon 模块内按 id 查表）。
+fn build_workspace_router(state: WebServerState) -> Router {
     // /ws/pty 复用 peri-web-pty 的既有 handler（多分屏/UTF-8 残字节缓冲已解决）
     let pty_router = Router::new()
         .route("/ws/pty", get(peri_web_pty::ws_handler::ws_handler))
         .with_state(state.pty.clone());
 
-    let app = Router::new()
+    Router::new()
         .route("/", get(index))
         .route("/ws/acp", get(handle_ws_acp))
         .with_state(state)
-        .merge(pty_router);
+        .merge(pty_router)
+}
+
+/// 启动 Web 客户端服务（`peri web --client`）。
+///
+/// 复用 stdio 初始化装配 [`AcpServerConfig`]，失败即快速退出（无 provider 时
+/// 与 `peri acp` 行为一致）。
+pub async fn run_web_server(cwd: String, host: String, port: u16) -> anyhow::Result<()> {
+    let state = build_workspace_server(cwd).await?;
+    let app = build_workspace_router(state);
 
     let addr = format!("{host}:{port}");
     let listener = tokio::net::TcpListener::bind(&addr)

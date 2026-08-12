@@ -527,7 +527,10 @@
                 const proto = location.protocol === "https:" ? "wss://" : "ws://";
                 // 强制接管：用户确认后以 ?takeover=1 重连，服务端踢出占用方并移交槽位
                 const takeoverQ = State.takeoverRequested ? "?takeover=1" : "";
-                const ws = new WebSocket(proto + location.host + "/ws/acp" + takeoverQ);
+                // WS 端点随当前路径推导：独立 web 模式（/）→ /ws/acp；
+                // daemon 模式会话页（/sessions/{id}）→ /sessions/{id}/ws/acp。
+                const basePath = location.pathname.replace(/\/+$/, "");
+                const ws = new WebSocket(proto + location.host + basePath + "/ws/acp" + takeoverQ);
                 this.ws = ws;
                 // 每个连接的事件处理器都带 `this.ws !== ws` 守卫：打开新目录/手动重连时
                 // 会先 close 旧连接再 connect 新连接，旧连接的 onclose/onmessage 若在
