@@ -129,10 +129,14 @@ impl SessionQueueStore {
 
 /// 纯函数 drain 决策：返回需要执行的下一条任务 text（None = 不排空）。
 ///
-/// - `EndTurn` + ok：running 项执行成功 → 移除；active 非空 → 取第一个标记 running 并返回。
+/// - `EndTurn` / `end_turn` + ok：running 项执行成功 → 移除；active 非空 → 取第一个标记 running 并返回。
 /// - `Cancelled` / 出错：running 项去标记留在 active，不排空（agent 空闲）。
+///
+/// stop_reason 兼容两种约定：进程内 `maybe_advance` 从 PromptResponse JSON 取
+/// 真实 wire 值（`#[serde(rename_all = "snake_case")]` → `"end_turn"`）；stdio
+/// drain 从 `PromptStopReason` 映射为 `"EndTurn"`（PascalCase）。
 pub fn decide_advance(stop_reason: &str, result_ok: bool, q: &mut SessionQueue) -> Option<String> {
-    let completed = result_ok && stop_reason == "EndTurn";
+    let completed = result_ok && matches!(stop_reason, "EndTurn" | "end_turn");
     // 移除/去标记 running 项
     if let Some(running_id) = q.running.take()
         && completed {

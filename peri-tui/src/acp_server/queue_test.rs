@@ -65,6 +65,17 @@ fn decide_advance_no_running_marker_starts_first_on_end_turn() {
     assert_eq!(q.active.len(), 1);
 }
 
+#[test]
+fn decide_advance_end_turn_lowercase_wire_value_removes() {
+    // 真实 wire 值：schema StopReason 为 snake_case（"end_turn"），
+    // 之前只认 "EndTurn" 导致所有正常完成的任务都不移除。
+    let mut q = q_with_running();
+    let next = decide_advance("end_turn", true, &mut q);
+    assert_eq!(next.as_deref(), Some("next"), "end_turn 完成后应排空到下一个任务");
+    assert_eq!(q.running.as_deref(), Some("a1"));
+    assert!(q.active.iter().all(|i| i.id != "r1"), "end_turn 成功后应移除已完成项 r1");
+}
+
 fn tmp_dir() -> std::path::PathBuf {
     std::env::temp_dir().join(format!("peri-queue-test-{}", std::process::id()))
 }

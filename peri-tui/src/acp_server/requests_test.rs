@@ -1738,3 +1738,89 @@ async fn queue_missing_item_returns_not_found() {
     assert_eq!(e.code, -32602);
 }
 
+
+// ── drain（maybe_advance）诊断：turn 正常完成后移除条目并广播 queue/update ──
+
+/// 记录型 transport：捕获 send_notification 帧（MockTransport 丢弃，无法观察广播）。
+#[derive(Default)]
+struct RecordingTransport {
+    notifications: std::sync::Mutex<Vec<(String, Value)>>,
+}
+
+#[async_trait]
+impl peri_acp::transport::AcpTransport for RecordingTransport {
+    async fn send_request(&self, _method: &str, _params: Value) -> Result<Value, AcpError> {
+        Ok(json!({}))
+    }
+    async fn send_notification(&self, method: &str, params: Value) -> Result<(), AcpError> {
+        self.notifications.lock().unwrap().push((method.to_string(), params));
+        Ok(())
+    }
+    async fn recv(&self) -> Option<IncomingMessage> {
+        None
+    }
+    async fn send_response(
+        &self,
+        _id: RequestId,
+        _result: Result<Value, AcpError>,
+    ) -> Result<(), AcpError> {
+        Ok(())
+    }
+}
+
+#[tokio::test]
+async fn maybe_advance_removes_completed_item_and_broadcasts() {
+    let tmp = tempfile::TempDir::new().unwrap();
+    let cfg = make_queue_config(&tmp);
+    let store = cfg.queue_store.clone();
+    // 模拟 queue/run：active 单条目 + 标记 running
+    store
+        .update("s1", |q| {
+            let item = crate::acp_server::QueueItem::new("task A");
+            q.running = Some(item.id.clone());
+            q.active.push(item);
+        })
+        .await;
+    let recorder = Arc::new(RecordingTransport::default());
+    let transport: Arc<dyn peri_acp::transport::AcpTransport> = recorder.clone();
+    let registry = crate::acp_server::SessionRegistry::default();
+    // turn 正常完成（EndTurn）
+    let result: Result<Value, AcpError> = Ok(json!({ "stopReason": "end_turn" }));
+    crate::acp_server::queue::maybe_advance(&cfg, &registry, &transport, "s1", &result).await;
+    // 服务端必须移除已完成条目
+    let q = store.get("s1").await;
+    assert!(q.active.is_empty(), "EndTurn 完成后应移除 active 条目，实际 {:?}", q.active);
+    assert!(q.running.is_none());
+    // 必须广播 queue/update（active 空、running null）
+    let notes = recorder.notifications.lock().unwrap();
+    let update = notes
+        .iter()
+        .find(|(m, _)| m == "queue/update")
+        .map(|(_, p)| p)
+        .expect("应广播 queue/update");
+    assert!(update["active"].as_array().map(|a| a.is_empty()).unwrap_or(false));
+    assert!(update["running"].is_null());
+}
+
+#[tokio::test]
+async fn maybe_advance_cancelled_keeps_item_no_broadcast_removal() {
+    let tmp = tempfile::TempDir::new().unwrap();
+    let cfg = make_queue_config(&tmp);
+    let store = cfg.queue_store.clone();
+    store
+        .update("s2", |q| {
+            let item = crate::acp_server::QueueItem::new("task B");
+            q.running = Some(item.id.clone());
+            q.active.push(item);
+        })
+        .await;
+    let recorder = Arc::new(RecordingTransport::default());
+    let transport: Arc<dyn peri_acp::transport::AcpTransport> = recorder.clone();
+    let registry = crate::acp_server::SessionRegistry::default();
+    // 取消（Ctrl+C）→ 条目保留（可重跑），running 去标记
+    let result: Result<Value, AcpError> = Ok(json!({ "stopReason": "Cancelled" }));
+    crate::acp_server::queue::maybe_advance(&cfg, &registry, &transport, "s2", &result).await;
+    let q = store.get("s2").await;
+    assert_eq!(q.active.len(), 1, "取消后条目应保留在 active");
+    assert!(q.running.is_none(), "取消后 running 应去标记");
+}
