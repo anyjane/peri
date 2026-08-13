@@ -488,16 +488,43 @@ pub(crate) async fn handle_queue_clear(
     Ok(Handled::Yes)
 }
 
-/// queue/run：stdio 侧不支持服务端自发 prompt。客户端应自行
-/// `queue/get` 取 active 首条 + `session/prompt` 手动执行（首条后由 drain 续跑）。
+/// queue/run：启动 ACTIVE 队列首条（与进程内语义统一）。
+///
+/// stdio 侧不支持服务端自发 prompt，因此只做"标记首条 running"并随响应返回其
+/// 文本，由客户端经 `session/prompt` 提交执行；首条完成后由 prompt_exec 的
+/// drain（decide_advance）自动续跑剩余条目。
 pub(crate) async fn handle_queue_run(
-    _ctx: &StdioContext,
+    ctx: &StdioContext,
     req: UntypedMessage,
     responder: Responder<serde_json::Value>,
+    cx: ConnectionTo<Client>,
 ) -> Result<Handled<(UntypedMessage, Responder<serde_json::Value>)>, Error> {
     if req.method() != "queue/run" {
         return Ok(Handled::No { message: (req, responder), retry: false });
     }
-    Err(Error::invalid_request()
-        .data("queue/run requires an in-process ACP connection (peri web --client)"))
+    let p = req.params();
+    let session_id = p.get("sessionId").and_then(|v| v.as_str())
+        .ok_or_else(|| Error::invalid_request().data("missing sessionId"))?;
+    let q = ctx.queues.update(session_id, |q| {
+        // 已有在途任务（prompt 正在跑）不重复标记；active 空不动
+        if q.running.is_none()
+            && let Some(first) = q.active.first()
+        {
+            q.running = Some(first.id.clone());
+        }
+    }).await;
+    let text = q.active.iter()
+        .find(|i| Some(&i.id) == q.running.as_ref())
+        .map(|i| i.text.clone())
+        .unwrap_or_default();
+    let started = !text.is_empty();
+    send_queue_update(&cx, session_id, &q);
+    let _ = responder.respond(serde_json::json!({
+        "started": started,
+        "text": text,
+        "active": q.active,
+        "suspend": q.suspend,
+        "running": q.running,
+    }));
+    Ok(Handled::Yes)
 }

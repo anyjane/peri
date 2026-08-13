@@ -442,8 +442,12 @@ pub async fn run_acp_server(
                     spawn_prompt_task(&cfg, &registry, Arc::clone(&transport), params.clone(), Some(id))
                         .await;
                 } else if method == "queue/run" {
-                    // 手动触发排空：空闲（无在途）且 active 非空 → 标记第一个 active 为
-                    // running（条目保留在 active，turn 完成后由 decide_advance 移除/续跑）。
+                    // 启动 ACTIVE 队列首条：空闲（无 running）且 active 非空 → 标记第一个
+                    // active 为 running，并把其文本随响应返回给客户端；由客户端经
+                    // `session/prompt` 提交执行（进程内与 stdio 双端统一语义）。条目保留在
+                    // active，turn 完成后由 maybe_advance/stdio drain（decide_advance）
+                    // 移除并自动续跑下一条 —— 因此服务端不在此处 spawn prompt，避免与
+                    // 客户端提交重复、也不产生重复响应。
                     let sid = extract_session_id(&params, "").to_string();
                     tracing::info!(session_id = %sid, "queue/run: manual drain trigger");
                     if sid.is_empty() {
@@ -456,58 +460,30 @@ pub async fn run_acp_server(
                         continue;
                     }
                     let store = cfg.queue_store.clone();
-                    // `_running_id`/`_q2` 未使用：任务文本由下方 `store.get(&sid)` 重取。
-                    let (started, _running_id) = {
-                        let q = store.get(&sid).await;
-                        tracing::info!(
-                            session_id = %sid,
-                            active = q.active.len(),
-                            running = ?q.running,
-                            "queue/run: state before start"
-                        );
-                        if q.running.is_some() {
-                            (false, None) // 已有在途任务（prompt 正在跑），不重复启动
-                        } else if let Some(first) = q.active.first() {
-                            let first_id = first.id.clone();
-                            let _q2 =
-                                store.update(&sid, |cur| cur.running = Some(first_id.clone()))
-                                    .await;
-                            (true, Some(first_id))
-                        } else {
-                            (false, None) // active 空
-                        }
-                    };
-                    tracing::info!(session_id = %sid, started, running = ?_running_id, "queue/run: start decision");
-                    if started {
-                        // running 条目此刻仍在 active 中（一致性：仅 turn 结束时移除）
-                        let q = store.get(&sid).await;
-                        let text = q
-                            .active
-                            .iter()
-                            .find(|i| Some(&i.id) == q.running.as_ref())
-                            .map(|i| i.text.clone())
-                            .unwrap_or_default();
-                        if !text.is_empty() {
-                            let params = serde_json::json!({
-                                "sessionId": sid,
-                                "message": { "content": text },
-                            });
-                            spawn_prompt_task(
-                                &cfg,
-                                &registry,
-                                Arc::clone(&transport),
-                                params,
-                                Some(id.clone()),
-                            )
-                            .await;
-                        }
-                    }
-                    let q = store.get(&sid).await;
+                    let q = store
+                        .update(&sid, |cur| {
+                            // 已有在途任务（prompt 正在跑）不重复标记；active 空不动
+                            if cur.running.is_none()
+                                && let Some(first) = cur.active.first()
+                            {
+                                cur.running = Some(first.id.clone());
+                            }
+                        })
+                        .await;
+                    let text = q
+                        .active
+                        .iter()
+                        .find(|i| Some(&i.id) == q.running.as_ref())
+                        .map(|i| i.text.clone())
+                        .unwrap_or_default();
+                    let started = !text.is_empty();
+                    tracing::info!(session_id = %sid, started, "queue/run: start decision");
                     let _ = transport
                         .send_response(
                             id,
                             Ok(serde_json::json!({
                                 "started": started,
+                                "text": text,
                                 "active": q.active,
                                 "suspend": q.suspend,
                                 "running": q.running,

@@ -31,6 +31,8 @@ pub struct WsQuery {
     pub args: Option<String>,
     pub cols: Option<String>,
     pub rows: Option<String>,
+    /// 会话 cwd（WebUI 内嵌终端按会话传）；优先于服务端 `state.cwd`。
+    pub cwd: Option<String>,
 }
 
 /// 从 WsQuery 解析出的 spawn 参数。
@@ -103,7 +105,8 @@ async fn handle_socket(mut socket: WebSocket, q: WsQuery, state: SessionState) {
     // PtySession::spawn 接收 `&[&str]`，而 SpawnParams.args 是 `Vec<String>`，
     // 需在此处做最小桥接（不修改 spec 规定的公共 API）。
     let args_ref: Vec<&str> = params.args.iter().map(String::as_str).collect();
-    let cwd = state.cwd.as_deref();
+    // WebUI 内嵌终端经查询参数传会话 cwd；纯 PTY 模式沿用服务端 state.cwd。
+    let cwd = q.cwd.as_deref().or(state.cwd.as_deref());
     let (mut session, reader) =
         match PtySession::spawn(&params.shell, &args_ref, params.cols, params.rows, cwd) {
             Ok(v) => v,

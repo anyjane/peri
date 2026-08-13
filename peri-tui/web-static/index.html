@@ -4,6 +4,9 @@
         <meta charset="UTF-8" />
         <meta name="viewport" content="width=device-width, initial-scale=1.0" />
         <title>Peri Web Client</title>
+        <link rel="stylesheet" href="/xterm/xterm.css" />
+        <script src="/xterm/xterm.js"></script>
+        <script src="/xterm/addon-fit.js"></script>
         <style>
             * { margin: 0; padding: 0; box-sizing: border-box; }
             :root {
@@ -50,6 +53,7 @@
             /* 自动滚动开关：开启态 accent 高亮，关闭态 dim */
             #btn-toggle-scroll.on { background: #2f4a66; border-color: #4a6a8a; color: var(--accent); }
             #btn-toggle-scroll.off { color: var(--dim); }
+            #btn-term-toggle.active { background: #2f4a66; border-color: #4a6a8a; color: var(--accent); }
             input[type="text"], select, textarea {
                 background: var(--panel2); color: var(--fg); border: 1px solid var(--border);
                 border-radius: 4px; padding: 4px 8px; font-size: 13px; outline: none;
@@ -188,6 +192,17 @@
             .queue-item .qi-ops { display: flex; gap: 4px; flex-shrink: 0; }
             .queue-item .qi-ops button { font-size: 11px; padding: 0 5px; }
             #queue-pane .empty { color: var(--dim); font-size: 11px; padding: 2px 6px; }
+            /* ── 终端面板（右栏下区，队列面板下方）── */
+            #term-pane { flex: 0 0 auto; height: 260px; display: flex; flex-direction: column;
+                         border-top: 1px solid var(--border); min-height: 0; }
+            #term-pane.collapsed { height: 34px; }
+            #term-head { display: flex; align-items: center; gap: 6px; padding: 6px 10px;
+                         border-bottom: 1px solid var(--border); font-size: 12px; color: var(--dim); }
+            #term-head .spacer { flex: 1; }
+            #term-head .btn { font-size: 11px; padding: 1px 6px; }
+            #term-body { flex: 1; min-height: 0; padding: 4px; background: #0d0d13; overflow: hidden; }
+            #term-pane.collapsed #term-body { display: none; }
+            #term-body .xterm { height: 100%; }
             #files-pane { flex: 1; display: flex; flex-direction: column; min-height: 0; }
             #file-toolbar { display: flex; gap: 6px; margin: 8px; align-items: center; }
             #file-toolbar #file-search { flex: 1; min-width: 0; margin: 0; }
@@ -374,6 +389,7 @@
                     <button class="btn" id="btn-help" title="使用说明">帮助</button>
                     <button class="btn" id="btn-toggle-scroll" title="自动滚动到底部：开/关"></button>
                     <button class="btn" id="btn-toggle-right" title="折叠/展开右栏">»</button>
+                    <button class="btn" id="btn-term-toggle" title="显示/隐藏终端面板">▸ 终端</button>
                 </div>
                 <div id="cwd-bar" title="当前工作区">
                     <span class="cwd-label">工作区</span>
@@ -468,6 +484,17 @@
                         </div>
                         <div id="queue-running" style="display:none"><span class="lbl">运行中</span> <span id="queue-running-text"></span></div>
                         <div id="queue-lists"></div>
+                    </div>
+                    <!-- 终端面板：右栏底部、队列面板下方；隐藏仅收起 UI，PTY/WS 保持运行 -->
+                    <div id="term-pane" class="collapsed">
+                        <div id="term-head">
+                            <span>终端</span>
+                            <span id="term-status" style="max-width:160px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap"></span>
+                            <span class="spacer"></span>
+                            <button class="btn" id="btn-term-clear" title="清屏（不影响 PTY 输出）">⌫</button>
+                            <button class="btn" id="btn-term-collapse" title="折叠/展开">▾</button>
+                        </div>
+                        <div id="term-body"></div>
                     </div>
                 </div>
             </div>
@@ -921,6 +948,7 @@
             prompting: false,           // 派生：inFlightPrompts > 0 || queue.running != null
             inFlightPrompts: 0,         // 客户端在途 prompt/shell 计数（防 queue/update 误清忙碌态）
             cancelRequested: false,     // 已发送 session/cancel（Esc / Ctrl+C / 停止按钮），幂等防重发
+            skipQueueAutoStart: false,  // 用户停止后置位：防止队列空闲态自动重跑，等手动操作
             // 输入历史：↑/↓ 浏览（localStorage 持久化，对齐 TUI input_history 语义）
             inputHistory: (() => {
                 try {
@@ -1112,6 +1140,7 @@
                 if (res && res.ok) {
                     $("dir-box").style.display = "none";
                     State.currentCwd = res.cwd || State.currentCwd;
+                    Term.reconnectForCwd(); // 终端按新工作目录重启
                     // 切换目录后旧会话不再有效：清空当前会话，重连后 onOpen 拉新列表
                     State.currentId = null;
                     clearMessages();
@@ -1222,6 +1251,7 @@
                 const res = await Acp.rpc("session/new", { cwd, permission_mode: "default" }, "session/new");
                 State.currentId = res.sessionId;
                 State.currentCwd = cwd;
+                Term.reconnectForCwd(); // 终端按新会话 cwd 重启
                 refreshCwdBar();
                 refreshChanges();
                 onConfigOptions(res.configOptions);
@@ -1241,6 +1271,7 @@
             try {
                 State.currentId = sid;
                 State.currentCwd = cwd || ".";
+                Term.reconnectForCwd(); // 终端按新会话 cwd 重启（cwd 未变则复用连接）
                 refreshCwdBar();
                 refreshChanges();
                 // 顶部标题：显示所加载会话的标题（列表数据优先，兜底显示 sessionId）
@@ -2769,6 +2800,23 @@
             State.queueCollapsed = localStorage.getItem("peri.queueCollapsed") === "1";
             $("queue-pane").classList.toggle("collapsed", State.queueCollapsed);
             $("btn-queue-collapse").textContent = State.queueCollapsed ? "▸" : "▾";
+            // ── 终端面板：切换/清屏/折叠 + 窗口 resize 自适应 ──
+            $("btn-term-toggle").onclick = toggleTerm;
+            $("btn-term-collapse").onclick = toggleTerm;
+            $("btn-term-clear").onclick = () => { if (Term.term) Term.term.clear(); };
+            State.termVisible = localStorage.getItem("peri.termVisible") === "1";
+            $("term-pane").classList.toggle("collapsed", !State.termVisible);
+            $("btn-term-collapse").textContent = State.termVisible ? "▾" : "▸";
+            $("btn-term-toggle").textContent = State.termVisible ? "▾ 终端" : "▸ 终端";
+            window.addEventListener("resize", () => {
+                if (Term.term && !$("term-pane").classList.contains("collapsed")) {
+                    try { Term.fit.fit(); } catch {}
+                }
+            });
+            // 浏览器 title = 会话名（无会话回退 Peri）
+            new MutationObserver(syncDocTitle)
+                .observe($("main-title"), { childList: true, characterData: true, subtree: true });
+            syncDocTitle();
         }
 
         // 判断当前是否有文本选中（文档级选区 + textarea/input 内选区）
@@ -2802,6 +2850,9 @@
         function sendCancel() {
             if (!State.prompting || State.cancelRequested) return;
             State.cancelRequested = true;
+            // 停止后置位：队列空闲态不得自动重跑刚取消的条目（drain 也会因非
+            // EndTurn 停下；客户端自动启动逻辑以此为闸，等用户手动操作再放行）。
+            State.skipQueueAutoStart = true;
             if (State.currentId) {
                 Acp.sendJson({ method: "session/cancel", params: { sessionId: State.currentId } });
             }
@@ -2855,6 +2906,8 @@
                     .catch((e) => toast("入队失败: " + (e && e.message)));
                 return;
             }
+            // 用户直接提交新请求 = 明确意图：放行队列自动启动
+            State.skipQueueAutoStart = false;
             submitPrompt(text);
         }
 
@@ -3028,8 +3081,11 @@
                     { sessionId: State.currentId, itemId, to, index: index < 0 ? undefined : index },
                     "queue/move");
                 State.queue = { active: r.active || [], suspend: r.suspend || [], running: r.running || null };
+                // 手动移入 ACTIVE = 明确意图：放行自动启动
+                if (to === "active") State.skipQueueAutoStart = false;
             } catch (e) { toast("移动失败: " + (e && e.message)); }
             renderQueuePanel();
+            maybeAutoStartQueue();
         }
 
         async function queueRemove(itemId) {
@@ -3041,12 +3097,30 @@
             renderQueuePanel();
         }
 
+        // 队列自动启动：空闲（无在途 / 无 running）且 ACTIVE 非空 → 自动提交首条，
+        // 无需点击「▶ 开始」。后续条目由服务端 drain（decide_advance）自动续跑。
+        // 用户刚停止（skipQueueAutoStart）时不自动重跑，等手动操作（▶/入队/移入 ACTIVE）。
+        function maybeAutoStartQueue() {
+            if (State.skipQueueAutoStart) return;
+            if (State.currentId && !State.queue.running && State.queue.active.length &&
+                !State.inFlightPrompts && !State.prompting) {
+                queueRun();
+            }
+        }
+
         async function queueRun() {
             if (!State.currentId) return;
             try {
                 const r = await Acp.rpc("queue/run", { sessionId: State.currentId }, "queue/run");
-                if (r.started) toast("开始执行队列");
-                else toast(r.active && r.active.length ? "队列已在运行" : "ACTIVE 列表为空");
+                // 服务端把 active 首条标记为 running 并随响应返回其文本；
+                // 由 submitPrompt 提交执行（渲染用户气泡 + 输出框正常显示）。
+                if (r.started && r.text) {
+                    toast("开始执行队列");
+                    State.skipQueueAutoStart = false;
+                    await submitPrompt(r.text);
+                } else {
+                    toast(r.active && r.active.length ? "队列已在运行" : "ACTIVE 列表为空");
+                }
             } catch (e) { toast("启动失败: " + (e && e.message)); }
         }
 
@@ -3108,6 +3182,8 @@
                     // 用户已停止：仅提示；队列保留（Ctrl+C 不影响队列，需求 3）
                     systemNote("已停止");
                     State.cancelRequested = false;
+                    // 取消后不自动重跑（等用户手动操作）
+                    State.skipQueueAutoStart = true;
                 }
             }
             // 本轮结束：扣除在途计数后派生（客户端直提结束即空闲，除非 drain 仍在跑）
@@ -3163,6 +3239,109 @@
             renderPromptState();
         }
 
+        // ═══════════════ 终端面板（PTY over WebSocket）═══════════════
+        // 惰性初始化；隐藏仅收起 UI，WS/PTY 保持运行；会话 cwd 变化时按新 cwd 重连。
+        const Term = {
+            term: null, fit: null, ws: null, cwd: null,
+            ptyBase() {
+                const basePath = location.pathname.replace(/\/+$/, "");
+                const proto = location.protocol === "https:" ? "wss://" : "ws://";
+                return proto + location.host + basePath + "/ws/pty";
+            },
+            url() {
+                return this.ptyBase() + "?cwd=" + encodeURIComponent(State.currentCwd || "");
+            },
+            // 首次显示时惰性创建 xterm + FitAddon（vendored /xterm/*，与 pty 应用同版本）
+            ensure() {
+                if (this.term) return;
+                this.term = new Terminal({
+                    fontFamily: 'ui-monospace, SFMono-Regular, Menlo, monospace',
+                    fontSize: 12, cursorBlink: true, scrollback: 2000,
+                    theme: { background: "#0d0d13" },
+                });
+                this.fit = new FitAddon.FitAddon();
+                this.term.loadAddon(this.fit);
+                this.term.open($("term-body"));
+                this.term.onResize(({ cols, rows }) => {
+                    if (this.ws && this.ws.readyState === 1) {
+                        this.ws.send(JSON.stringify({ type: "resize", cols, rows }));
+                    }
+                });
+                this.term.onData((data) => {
+                    if (this.ws && this.ws.readyState === 1) this.ws.send(data);
+                });
+                this.fit.fit();
+            },
+            connect() {
+                // 已连接且 cwd 未变 → 复用现有连接（隐藏面板不杀进程）
+                if (this.ws && this.ws.readyState <= 1 && this.cwd === (State.currentCwd || "")) return;
+                this.disconnect();
+                this.cwd = State.currentCwd || "";
+                setTermStatus("连接中…");
+                const ws = new WebSocket(this.url());
+                this.ws = ws;
+                ws.onopen = () => {
+                    if (this.ws !== ws) return;
+                    setTermStatus(this.cwd || "");
+                    try { this.fit && this.fit.fit(); } catch {}
+                    ws.send(JSON.stringify({ type: "resize", cols: this.term.cols, rows: this.term.rows }));
+                };
+                ws.onmessage = (ev) => { if (this.ws === ws) this.term.write(ev.data); };
+                ws.onclose = () => {
+                    if (this.ws !== ws) return;
+                    this.ws = null; this.cwd = null;
+                    try { this.term.write("\r\n[连接丢失 — 展开面板或点击终端自动重连]\r\n"); } catch {}
+                    setTermStatus("已断开");
+                };
+                ws.onerror = () => { try { ws.close(); } catch {} };
+            },
+            disconnect() {
+                if (this.ws) { try { this.ws.close(); } catch {} this.ws = null; this.cwd = null; }
+            },
+            // 面板可见时才连接/重连；隐藏时保持现状
+            ensureConnected() {
+                if ($("term-pane").classList.contains("collapsed")) return;
+                this.ensure();
+                this.connect();
+                try { this.fit.fit(); } catch {}
+                if (this.term) this.term.focus();
+            },
+            // cwd 变化（切换会话/目录/新建）后调用；connect() 内部按 cwd 决定是否重连
+            reconnectForCwd() {
+                if ($("term-pane").classList.contains("collapsed")) return;
+                this.ensureConnected();
+            },
+        };
+
+        function setTermStatus(text) {
+            $("term-status").textContent = text || "";
+            $("term-status").title = text || "";
+        }
+
+        function setTermVisible(visible) {
+            State.termVisible = visible;
+            localStorage.setItem("peri.termVisible", visible ? "1" : "0");
+            $("term-pane").classList.toggle("collapsed", !visible);
+            $("btn-term-collapse").textContent = visible ? "▾" : "▸";
+            $("btn-term-toggle").textContent = visible ? "▾ 终端" : "▸ 终端";
+            $("btn-term-toggle").classList.toggle("active", visible);
+            if (visible) {
+                // 先移除 collapsed 再初始化：fit 需要可见容器尺寸
+                setTimeout(() => Term.ensureConnected(), 0);
+            }
+        }
+        function toggleTerm() { setTermVisible($("term-pane").classList.contains("collapsed")); }
+
+        // 浏览器 title = 会话名。daemon 模式经注入的 meta 携带 daemon 会话名
+        // （默认 = 目录名）；其余模式回退到聊天会话标题（#main-title）。
+        function syncDocTitle() {
+            const meta = document.querySelector('meta[name="peri-session-name"]');
+            const n = meta ? (meta.getAttribute("content") || "").trim() : "";
+            if (n) { document.title = n; return; }
+            const t = ($("main-title").textContent || "").trim();
+            document.title = (t && t !== "未选择会话") ? t : "Peri";
+        }
+
         async function boot() {
             wireEvents();
             Acp.on("session/update", handleSessionUpdate);
@@ -3183,6 +3362,8 @@
                 if (running) State.cancelRequested = false;
                 renderPromptState();
                 renderQueuePanel();
+                // 队列空闲 + ACTIVE 非空 → 自动启动首条（无需点「开始」）
+                maybeAutoStartQueue();
             });
             // 服务端发起的交互请求：AskUser 问题与权限审批（此前未注册 → 静默丢弃 → 服务端 30s 超时）
             Acp.onRequest("session/request_permission", handleRequestPermission);
@@ -3203,6 +3384,8 @@
                     await loadSession(State.currentId, State.currentCwd).catch(() => {});
                     await refreshQueue().catch(() => {});
                 }
+                // 终端初始化放在 cwd 解析之后（避免 shell 起在错误目录）
+                if (State.termVisible) setTimeout(() => Term.ensureConnected(), 50);
             };
             Acp.connect();
         }

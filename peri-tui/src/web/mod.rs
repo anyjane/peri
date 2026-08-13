@@ -323,6 +323,25 @@ impl crate::acp_server::WorkspaceSwitch for WebWorkspaceSwitcher {
 /// `pub(crate)`：daemon 模式在 `/sessions/{id}` 复用同一 SPA（前端按
 /// `location.pathname` 推导 WS 端点，见 web-static/index.html）。
 pub(crate) async fn index() -> impl IntoResponse {
+    index_with_session_name(None).await
+}
+
+/// 服务 SPA，可选注入 daemon 会话名（`<meta name="peri-session-name">`）。
+/// 浏览器 title 优先取该名字（daemon 会话名默认 = 目录名）；`None` 时前端回退
+/// 到聊天会话标题。
+pub(crate) async fn index_with_session_name(name: Option<&str>) -> impl IntoResponse {
+    let html = include_str!("../../web-static/index.html");
+    let html = match name {
+        Some(n) if !n.is_empty() => html.replacen(
+            "<title>",
+            &format!(
+                "<meta name=\"peri-session-name\" content=\"{}\">\n        <title>",
+                escape_html_attr(n)
+            ),
+            1,
+        ),
+        _ => html.to_string(),
+    };
     (
         [
             (
@@ -335,7 +354,48 @@ pub(crate) async fn index() -> impl IntoResponse {
                 HeaderValue::from_static("nosniff"),
             ),
         ],
-        include_str!("../../web-static/index.html"),
+        html,
+    )
+}
+
+/// 最小 HTML 属性转义（注入 meta content 用）。
+fn escape_html_attr(s: &str) -> String {
+    s.replace('&', "&amp;")
+        .replace('"', "&quot;")
+        .replace('<', "&lt;")
+        .replace('>', "&gt;")
+}
+
+/// GET /xterm/xterm.js —— vendored xterm.js（与 `peri-web-pty` 同版本 5.3.0）。
+pub(crate) async fn xterm_js() -> impl IntoResponse {
+    (
+        [
+            (header::CONTENT_TYPE, HeaderValue::from_static("application/javascript; charset=utf-8")),
+            (header::X_CONTENT_TYPE_OPTIONS, HeaderValue::from_static("nosniff")),
+        ],
+        include_str!("../../web-static/xterm/xterm.js"),
+    )
+}
+
+/// GET /xterm/xterm.css —— vendored xterm.css。
+pub(crate) async fn xterm_css() -> impl IntoResponse {
+    (
+        [
+            (header::CONTENT_TYPE, HeaderValue::from_static("text/css; charset=utf-8")),
+            (header::X_CONTENT_TYPE_OPTIONS, HeaderValue::from_static("nosniff")),
+        ],
+        include_str!("../../web-static/xterm/xterm.css"),
+    )
+}
+
+/// GET /xterm/addon-fit.js —— vendored @xterm/addon-fit（自适应尺寸）。
+pub(crate) async fn xterm_addon_fit() -> impl IntoResponse {
+    (
+        [
+            (header::CONTENT_TYPE, HeaderValue::from_static("application/javascript; charset=utf-8")),
+            (header::X_CONTENT_TYPE_OPTIONS, HeaderValue::from_static("nosniff")),
+        ],
+        include_str!("../../web-static/xterm/addon-fit.js"),
     )
 }
 
@@ -529,6 +589,9 @@ fn build_workspace_router(state: WebServerState) -> Router {
 
     Router::new()
         .route("/", get(index))
+        .route("/xterm/xterm.js", get(xterm_js))
+        .route("/xterm/xterm.css", get(xterm_css))
+        .route("/xterm/addon-fit.js", get(xterm_addon_fit))
         .route("/ws/acp", get(handle_ws_acp))
         .with_state(state)
         .merge(pty_router)

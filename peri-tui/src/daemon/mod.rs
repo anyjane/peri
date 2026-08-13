@@ -369,8 +369,13 @@ async fn session_index(
     State(state): State<Arc<DaemonState>>,
     AxumPath(id): AxumPath<String>,
 ) -> Response {
-    if state.get_session(&id).await.is_some() {
-        crate::web::index().await.into_response()
+    let name = state
+        .get_session(&id)
+        .await
+        .map(|s| s.name.clone());
+    if let Some(name) = name {
+        // 注入 daemon 会话名（默认 = 目录名）供浏览器 title 使用
+        crate::web::index_with_session_name(Some(&name)).await.into_response()
     } else {
         err_response(StatusCode::NOT_FOUND, format!("会话不存在: {id}"))
     }
@@ -415,6 +420,10 @@ pub fn build_router(state: Arc<DaemonState>) -> Router {
         .route("/sessions/:id", get(session_index))
         .route("/sessions/:id/ws/acp", get(session_ws_acp))
         .route("/sessions/:id/ws/pty", get(session_ws_pty))
+        // vendored xterm 静态资源（SPA 用绝对路径 /xterm/* 引用，web client 与 daemon 一致）
+        .route("/xterm/xterm.js", get(crate::web::xterm_js))
+        .route("/xterm/xterm.css", get(crate::web::xterm_css))
+        .route("/xterm/addon-fit.js", get(crate::web::xterm_addon_fit))
         .with_state(state)
 }
 

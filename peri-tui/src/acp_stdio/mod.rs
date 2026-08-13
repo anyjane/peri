@@ -338,8 +338,8 @@ pub async fn run_acp_stdio(cwd: String) -> anyhow::Result<()> {
         )
         .on_receive_request(
             { let ctx = ctx_clone.clone();
-              async move |req: agent_client_protocol::UntypedMessage, responder, _cx: ConnectionTo<Client>| {
-                session::control::handle_queue_run(&ctx, req, responder).await
+              async move |req: agent_client_protocol::UntypedMessage, responder, cx: ConnectionTo<Client>| {
+                session::control::handle_queue_run(&ctx, req, responder, cx).await
             } },
             agent_client_protocol::on_receive_request!(),
         )
