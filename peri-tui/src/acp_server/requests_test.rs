@@ -103,8 +103,7 @@ fn make_server_config(
         langfuse_session: None,
         config_path: tmp.path().join("test_config.json"),
         session_manager,
-        active_cwd: "/tmp".to_string(),
-        workspace_switch: None,
+        active_cwd: None,
     }
 }
 
@@ -667,94 +666,7 @@ async fn test_session_read_file_返回内容与行数() {
     assert!(err.is_err(), "缺少 path 应返回错误");
 }
 
-/// session/list_workspaces 按 cwd 去重统计。
-#[tokio::test]
-async fn test_session_list_workspaces_去重统计() {
-    let tmp = tempfile::TempDir::new().unwrap();
-    let peri_config = make_peri_config_with_provider(make_provider_config(
-        "a",
-        "openai",
-        "sk-openai-test",
-        "gpt-4o",
-    ));
-    let provider = LlmProvider::from_config(&peri_config).unwrap();
-    let cfg = make_server_config(peri_config, provider, &tmp);
-    let mut sessions = HashMap::new();
-    let transport: Arc<dyn peri_acp::transport::AcpTransport> = Arc::new(MockTransport);
-
-    cfg.thread_store
-        .create_thread(peri_agent::thread::ThreadMeta::new("/proj-a"))
-        .await
-        .unwrap();
-    cfg.thread_store
-        .create_thread(peri_agent::thread::ThreadMeta::new("/proj-a"))
-        .await
-        .unwrap();
-
-    let result = handle_request(
-        "session/list_workspaces",
-        &json!({}),
-        &cfg,
-        &mut sessions,
-        &transport,
-    )
-    .await
-    .unwrap();
-    let workspaces = result["workspaces"].as_array().unwrap();
-    assert_eq!(workspaces.len(), 1);
-    assert_eq!(workspaces[0]["cwd"], "/proj-a");
-    assert_eq!(workspaces[0]["session_count"], 2);
-}
-
-// ── workspace/list_dirs、workspace/open 与 session/new cwd 强制 ───────────────
-
-#[tokio::test]
-async fn test_workspace_list_dirs_经handle_request分发() {
-    let tmp = tempfile::TempDir::new().unwrap();
-    std::fs::create_dir_all(tmp.path().join("sub")).unwrap();
-
-    let provider_cfg = make_provider_config("a", "openai", "sk-openai-test", "gpt-4o");
-    let peri_config = make_peri_config_with_provider(provider_cfg);
-    let provider = LlmProvider::from_config(&peri_config).unwrap();
-    let cfg = make_server_config(peri_config, provider, &tmp);
-    let transport: Arc<dyn peri_acp::transport::AcpTransport> = Arc::new(MockTransport);
-
-    let resp = handle_request(
-        "workspace/list_dirs",
-        &json!({ "path": tmp.path().to_string_lossy().to_string() }),
-        &cfg,
-        &mut HashMap::new(),
-        &transport,
-    )
-    .await
-    .expect("workspace/list_dirs 应成功");
-
-    let dirs = resp["dirs"].as_array().unwrap();
-    let names: Vec<&str> = dirs.iter().filter_map(|d| d["name"].as_str()).collect();
-    assert!(names.contains(&"sub"));
-}
-
-#[tokio::test]
-async fn test_workspace_open_无switcher返回不支持() {
-    let tmp = tempfile::TempDir::new().unwrap();
-
-    let provider_cfg = make_provider_config("a", "openai", "sk-openai-test", "gpt-4o");
-    let peri_config = make_peri_config_with_provider(provider_cfg);
-    let provider = LlmProvider::from_config(&peri_config).unwrap();
-    let cfg = make_server_config(peri_config, provider, &tmp); // workspace_switch = None
-    let transport: Arc<dyn peri_acp::transport::AcpTransport> = Arc::new(MockTransport);
-
-    let err = handle_request(
-        "workspace/open",
-        &json!({ "cwd": "/tmp" }),
-        &cfg,
-        &mut HashMap::new(),
-        &transport,
-    )
-    .await
-    .expect_err("无 switcher 时应返回错误");
-    assert!(err.message.contains("not supported"), "错误信息: {}", err.message);
-}
+// ── session/new cwd 强制（web/daemon 模式 active_cwd = Some）───────────────────
 
 #[tokio::test]
 async fn test_session_new_web模式强制活跃目录() {
@@ -764,19 +676,8 @@ async fn test_session_new_web模式强制活跃目录() {
     let peri_config = make_peri_config_with_provider(provider_cfg);
     let provider = LlmProvider::from_config(&peri_config).unwrap();
     let mut cfg = make_server_config(peri_config, provider, &tmp);
-    // 模拟 web 模式：设置 active_cwd + 注入假 switcher
-    cfg.active_cwd = "/fake/active/dir".to_string();
-    struct NoopSwitch;
-    #[async_trait]
-    impl crate::acp_server::WorkspaceSwitch for NoopSwitch {
-        async fn switch(
-            &self,
-            _cwd: &str,
-        ) -> Result<serde_json::Value, peri_acp::transport::types::AcpError> {
-            unreachable!("本测试不调用 workspace/open")
-        }
-    }
-    cfg.workspace_switch = Some(Arc::new(NoopSwitch));
+    // 模拟 web/daemon 模式：固定工作目录由服务器装配时指定
+    cfg.active_cwd = Some("/fake/active/dir".to_string());
     let transport: Arc<dyn peri_acp::transport::AcpTransport> = Arc::new(MockTransport);
 
     let resp = handle_request(
@@ -794,6 +695,32 @@ async fn test_session_new_web模式强制活跃目录() {
     let threads = cfg.thread_store.list_threads().await.unwrap();
     let t = threads.iter().find(|t| t.id == sid).unwrap();
     assert_eq!(t.cwd, "/fake/active/dir", "web 模式应忽略前端 cwd 参数");
+}
+
+#[tokio::test]
+async fn test_session_new_无active_cwd用前端参数() {
+    let tmp = tempfile::TempDir::new().unwrap();
+
+    let provider_cfg = make_provider_config("a", "openai", "sk-openai-test", "gpt-4o");
+    let peri_config = make_peri_config_with_provider(provider_cfg);
+    let provider = LlmProvider::from_config(&peri_config).unwrap();
+    let cfg = make_server_config(peri_config, provider, &tmp); // active_cwd = None（TUI/stdio）
+    let transport: Arc<dyn peri_acp::transport::AcpTransport> = Arc::new(MockTransport);
+
+    let resp = handle_request(
+        "session/new",
+        &json!({ "cwd": "/client/sent/dir", "permission_mode": "default" }),
+        &cfg,
+        &mut HashMap::new(),
+        &transport,
+    )
+    .await
+    .expect("session/new 应成功");
+
+    let sid = resp["sessionId"].as_str().unwrap();
+    let threads = cfg.thread_store.list_threads().await.unwrap();
+    let t = threads.iter().find(|t| t.id == sid).unwrap();
+    assert_eq!(t.cwd, "/client/sent/dir", "TUI/stdio 应用前端 cwd 参数");
 }
 
 /// peri/shell：`!cmd` 本地 shell 执行——stdout 经 `text` 返回，不涉及会话/LLM。

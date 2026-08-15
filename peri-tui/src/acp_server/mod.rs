@@ -98,20 +98,10 @@ pub struct AcpServerConfig {
     /// 注册/注销与 goal_state 通过 SessionManager 中的 AcpSession 记录管理，
     /// 保证 `run_session_loop` 接收 `Some(session_manager)` 时 cascade cancel 生效。
     pub session_manager: peri_acp::session::SessionManager,
-    /// 当前活跃工作目录（`workspace/list_dirs` 默认基准；TUI/stdio 为启动目录）。
-    pub active_cwd: String,
-    /// Web 模式工作区切换回调（None = TUI/stdio，`workspace/open` 返回不支持）。
-    pub workspace_switch: Option<Arc<dyn WorkspaceSwitch>>,
-}
-
-/// 工作区切换回调：`workspace/open` 请求经 `handle_request` 转发到这里。
-///
-/// Web 层实现：校验目录 → 取消在途 prompt → `build_web_acp_config(new_cwd)`
-/// 重建运行时 → 写入 `WebServerState.acp_config` 槽位 → 返回 `{ok, reconnect}`。
-/// TUI/stdio 不设置（None），`workspace/open` 返回「不支持」错误。
-#[async_trait::async_trait]
-pub trait WorkspaceSwitch: Send + Sync {
-    async fn switch(&self, cwd: &str) -> Result<serde_json::Value, AcpError>;
+    /// 固定工作目录（web/daemon 模式 = 会话启动目录；`Some` 时 `session/new`
+    /// 强制新会话使用该目录，保证 MCP/插件/hooks 与 session cwd 一致）。
+    /// TUI/stdio 为 `None`（客户端经 `session/new` 传参决定）。
+    pub active_cwd: Option<String>,
 }
 
 // ── Main server loop ────────────────────────────────────────────────────────
@@ -602,23 +592,9 @@ pub async fn run_acp_server(
                         let _ = transport.send_response(id, result).await;
                     });
                 } else {
-                    let result = if method == "workspace/open" {
-                        // workspace/open 的 switcher 实现会调用 cancel_all_inflight()
-                        // （需取 sessions 锁），而本 else 分支持有同一把锁 → 死锁。
-                        // 该 handler 不使用 sessions，脱离锁分发（switcher 内部自持
-                        // acp_config 槽位锁，与外层 registry 锁无交集）。
-                        handle_request(
-                            &method,
-                            &params,
-                            &cfg,
-                            &mut std::collections::HashMap::new(),
-                            &transport,
-                        )
-                        .await
-                    } else {
-                        let mut sessions = sessions.lock().await;
-                        handle_request(&method, &params, &cfg, &mut sessions, &transport).await
-                    };
+                    let mut sessions = sessions.lock().await;
+                    let result =
+                        handle_request(&method, &params, &cfg, &mut sessions, &transport).await;
                     let _ = transport.send_response(id, result).await;
                     // prompt_locks 条目随会话生命周期清理：close/delete 后移除，
                     // 避免进程生命周期内按 session id 无限累积（review A16）。

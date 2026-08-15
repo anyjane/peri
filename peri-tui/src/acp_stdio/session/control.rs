@@ -142,28 +142,6 @@ pub(crate) async fn handle_set_hidden(
     Ok(Handled::Yes)
 }
 
-/// session/list_workspaces 核心逻辑：从 ThreadStore 按 cwd 去重统计。
-///
-/// 经 `UntypedMessage` 注册，仅处理 `session/list_workspaces`，其余方法透传。
-pub(crate) async fn handle_list_workspaces(
-    ctx: &StdioContext,
-    req: UntypedMessage,
-    responder: Responder<serde_json::Value>,
-) -> Result<Handled<(UntypedMessage, Responder<serde_json::Value>)>, Error> {
-    if req.method() != "session/list_workspaces" {
-        return Ok(Handled::No {
-            message: (req, responder),
-            retry: false,
-        });
-    }
-
-    let resp = peri_acp::dispatch::list_workspaces(ctx.thread_store.as_ref())
-        .await
-        .map_err(|e| Error::internal_error().data(e))?;
-    let _ = responder.respond(resp);
-    Ok(Handled::Yes)
-}
-
 /// session/list_files 核心逻辑：结构化目录树列举。
 ///
 /// 经 `UntypedMessage` 注册，仅处理 `session/list_files`，其余方法透传。
@@ -189,52 +167,6 @@ pub(crate) async fn handle_list_files(
         .map_err(|e| Error::internal_error().data(e))?;
     let _ = responder.respond(resp);
     Ok(Handled::Yes)
-}
-
-/// workspace/list_dirs 核心逻辑：列出目录的直接子目录（目录导航用）。
-///
-/// 经 `UntypedMessage` 注册，仅处理 `workspace/list_dirs`，其余方法透传。
-pub(crate) async fn handle_list_dirs(
-    _ctx: &StdioContext,
-    req: UntypedMessage,
-    responder: Responder<serde_json::Value>,
-) -> Result<Handled<(UntypedMessage, Responder<serde_json::Value>)>, Error> {
-    if req.method() != "workspace/list_dirs" {
-        return Ok(Handled::No {
-            message: (req, responder),
-            retry: false,
-        });
-    }
-
-    let params = req.params();
-    let cwd = params.get("cwd").and_then(|v| v.as_str()).unwrap_or(".");
-    let path = params.get("path").and_then(|v| v.as_str());
-
-    let resp = peri_acp::dispatch::list_dirs(cwd, path)
-        // 与 server 端一致：参数错误用 -32602（此前误用 -32600 invalid_request）
-        .map_err(|e| Error::invalid_params().data(e))?;
-    let _ = responder.respond(resp);
-    Ok(Handled::Yes)
-}
-
-/// workspace/open 核心逻辑：stdio 模式不支持目录切换，返回真正的 JSON-RPC 错误。
-///
-/// 经 `UntypedMessage` 注册，仅处理 `workspace/open`，其余方法透传。
-/// 此前把 `{"error": {...}}` 塞进**成功 result**，客户端按 result.error 解析时
-/// 造成双信封歧义（server 端返回真 JSON-RPC error，同一方法两种线形）。
-pub(crate) async fn handle_open_workspace(
-    _ctx: &StdioContext,
-    req: UntypedMessage,
-    _responder: Responder<serde_json::Value>,
-) -> Result<Handled<(UntypedMessage, Responder<serde_json::Value>)>, Error> {
-    if req.method() != "workspace/open" {
-        return Ok(Handled::No {
-            message: (req, _responder),
-            retry: false,
-        });
-    }
-
-    Err(Error::method_not_found().data("workspace/open not supported in stdio mode"))
 }
 
 /// session/read_file 核心逻辑：读取文件内容（支持行范围）。

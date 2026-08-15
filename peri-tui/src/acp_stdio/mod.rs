@@ -46,8 +46,7 @@ pub async fn build_web_acp_config(cwd: String) -> anyhow::Result<AcpServerConfig
         langfuse_session: ctx.langfuse_session.clone(),
         config_path: crate::config::config_path(),
         session_manager: ctx.session_manager.clone(),
-        active_cwd: cwd,
-        workspace_switch: None, // web 层装配后设置（run_web_server / WorkspaceSwitch 实现内）
+        active_cwd: Some(cwd),
     })
 }
 
@@ -228,18 +227,6 @@ pub async fn run_acp_stdio(cwd: String) -> anyhow::Result<()> {
             },
             agent_client_protocol::on_receive_request!(),
         )
-        // ── session/list_workspaces (custom extension) ──
-        .on_receive_request(
-            {
-                let ctx = ctx_clone.clone();
-                async move |req: agent_client_protocol::UntypedMessage,
-                            responder,
-                            _cx: ConnectionTo<Client>| {
-                    session::control::handle_list_workspaces(&ctx, req, responder).await
-                }
-            },
-            agent_client_protocol::on_receive_request!(),
-        )
         // ── session/set_hidden (custom extension：会话隐藏/显示) ──
         .on_receive_request(
             {
@@ -260,30 +247,6 @@ pub async fn run_acp_stdio(cwd: String) -> anyhow::Result<()> {
                             responder,
                             _cx: ConnectionTo<Client>| {
                     session::control::handle_list_files(&ctx, req, responder).await
-                }
-            },
-            agent_client_protocol::on_receive_request!(),
-        )
-        // ── workspace/list_dirs (custom extension：目录导航) ──
-        .on_receive_request(
-            {
-                let ctx = ctx_clone.clone();
-                async move |req: agent_client_protocol::UntypedMessage,
-                            responder,
-                            _cx: ConnectionTo<Client>| {
-                    session::control::handle_list_dirs(&ctx, req, responder).await
-                }
-            },
-            agent_client_protocol::on_receive_request!(),
-        )
-        // ── workspace/open (custom extension：stdio 不支持，返回明确错误) ──
-        .on_receive_request(
-            {
-                let ctx = ctx_clone.clone();
-                async move |req: agent_client_protocol::UntypedMessage,
-                            responder,
-                            _cx: ConnectionTo<Client>| {
-                    session::control::handle_open_workspace(&ctx, req, responder).await
                 }
             },
             agent_client_protocol::on_receive_request!(),

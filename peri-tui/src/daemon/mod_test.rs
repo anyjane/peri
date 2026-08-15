@@ -281,7 +281,7 @@ fn dummy_server_state() -> WebServerState {
         registry: crate::acp_server::SessionRegistry::default(),
         ws_ping_interval: std::time::Duration::from_secs(1),
         pty: peri_web_pty::session_state::SessionState::new(None, None),
-        workspace_gen: Arc::new(std::sync::atomic::AtomicU64::new(0)),
+        cwd: "/".to_string(),
     }
 }
 
@@ -342,8 +342,7 @@ async fn build_test_acp_config(tmp: &tempfile::TempDir) -> AcpServerConfig {
         langfuse_session: None,
         config_path: tmp.path().join("test_config.json"),
         session_manager,
-        active_cwd: tmp.path().to_string_lossy().to_string(),
-        workspace_switch: None,
+        active_cwd: Some(tmp.path().to_string_lossy().to_string()),
     }
 }
 

@@ -124,8 +124,8 @@ enum Commands {
     },
     /// 启动 Web 终端服务（默认纯 PTY；--client 启动完整 Web 客户端）
     Web {
-        /// 监听地址（默认 0.0.0.0，监听所有网卡）
-        #[arg(long, default_value = "0.0.0.0", env = "HOST")]
+        /// 监听地址（默认 127.0.0.1，仅本机访问；如需局域网请显式 --host 0.0.0.0）
+        #[arg(long, default_value = "127.0.0.1", env = "HOST")]
         host: String,
         /// 监听端口（默认 0 = 随机分配）
         #[arg(long, default_value_t = 0, env = "PORT")]

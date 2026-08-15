@@ -369,13 +369,12 @@ async fn session_index(
     State(state): State<Arc<DaemonState>>,
     AxumPath(id): AxumPath<String>,
 ) -> Response {
-    let name = state
-        .get_session(&id)
-        .await
-        .map(|s| s.name.clone());
-    if let Some(name) = name {
-        // 注入 daemon 会话名（默认 = 目录名）供浏览器 title 使用
-        crate::web::index_with_session_name(Some(&name)).await.into_response()
+    let meta = state.get_session(&id).await.map(|s| (s.name.clone(), s.cwd));
+    if let Some((name, cwd)) = meta {
+        // 注入 daemon 会话名（默认 = 目录名）与固定工作目录供浏览器使用
+        crate::web::index_with_session_meta(Some(name), Some(cwd))
+            .await
+            .into_response()
     } else {
         err_response(StatusCode::NOT_FOUND, format!("会话不存在: {id}"))
     }

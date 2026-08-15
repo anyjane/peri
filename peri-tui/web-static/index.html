@@ -61,8 +61,6 @@
             input:focus, select:focus, textarea:focus { border-color: var(--accent); }
 
             /* ── 会话侧栏 ── */
-            #workspace-bar { padding: 8px; border-bottom: 1px solid var(--border); display: flex; gap: 6px; }
-            #workspace-select { flex: 1; min-width: 0; }
             #session-search { margin: 8px; }
             #session-list { flex: 1; overflow-y: auto; }
             .sess { padding: 6px 10px; cursor: pointer; border-left: 2px solid transparent; }
@@ -303,40 +301,14 @@
             #reconnect-box .box { background: var(--panel); border: 1px solid var(--border); border-radius: 8px;
                                   padding: 16px; min-width: 320px; }
             #reconnect-box .box .acts { display: flex; justify-content: flex-end; gap: 8px; margin-top: 12px; }
-            #dir-box { position: fixed; inset: 0; background: rgba(0,0,0,0.5); display: none;
-                       align-items: center; justify-content: center; z-index: 105; }
-            #dir-box .box { background: var(--panel); border: 1px solid var(--border); border-radius: 8px;
-                            padding: 16px; width: 480px; max-width: 90vw; }
-            #dir-box .dir-row { display: flex; gap: 8px; margin-bottom: 8px; }
-            #dir-box #dir-path { flex: 1; background: var(--panel2); color: var(--fg);
-                                 border: 1px solid var(--border); border-radius: 4px; padding: 6px 8px; }
-            #dir-box #dir-list { max-height: 300px; overflow: auto; border: 1px solid var(--border);
-                                 border-radius: 4px; padding: 4px; margin-bottom: 12px; }
-            #dir-box .dnode { padding: 5px 8px; border-radius: 4px; cursor: pointer;
-                              display: flex; align-items: center; gap: 6px; }
-            #dir-box .dnode:hover { background: var(--panel2); }
-            #dir-box .dnode .ic { width: 16px; text-align: center; opacity: .7; }
-            /* ── AskUser / 权限审批模态框（服务端 request_permission / elicitation/create 请求）── */
-            #ask-box { position: fixed; inset: 0; background: rgba(0,0,0,0.5); display: none;
-                       align-items: center; justify-content: center; z-index: 110; }
-            #ask-box .box { background: var(--panel); border: 1px solid var(--border); border-radius: 8px;
-                            padding: 16px; min-width: 380px; max-width: 580px; max-height: 80vh;
-                            overflow-y: auto; }
-            #ask-box .ask-title { font-weight: 600; margin-bottom: 8px; font-size: 14px; }
-            #ask-box .ask-body { font-size: 13px; color: var(--fg); white-space: pre-wrap; word-break: break-word; }
-            #ask-box .ask-body .ask-tool { margin-bottom: 6px; }
-            #ask-box .ask-body pre { background: #0d0d1a; border-radius: 6px; padding: 6px 8px;
-                                     font-family: var(--mono); font-size: 12px; white-space: pre-wrap;
-                                     word-break: break-all; max-height: 160px; overflow-y: auto; margin: 6px 0; }
-            #ask-box .ask-q { margin-top: 10px; }
-            #ask-box .ask-q .qlabel { color: var(--dim); font-size: 12px; margin-bottom: 4px; }
-            #ask-box .ask-q .qdesc { font-size: 13px; color: var(--fg); white-space: pre-wrap;
-                                     word-break: break-word; margin-bottom: 6px; }
-            #ask-box .ask-q select, #ask-box .ask-q input[type="text"] { width: 100%; }
-            #ask-box .ask-q label.multi { display: flex; gap: 6px; align-items: center; padding: 2px 0;
-                                          cursor: pointer; font-size: 13px; }
-            #ask-box .acts { display: flex; justify-content: flex-end; gap: 8px; margin-top: 14px;
-                             flex-wrap: wrap; }
+            /* ── AskUser / 权限审批（文字询问，不弹窗：问题渲染为聊天气泡，用户
+                   在输入框回复，答案经 send_response 回发）── */
+            .ask-bubble { border-left: 3px solid var(--accent); padding: 8px 10px; background: var(--panel2);
+                          border-radius: 6px; font-size: 13px; line-height: 1.55; }
+            .ask-bubble pre { background: #0d0d1a; border-radius: 6px; padding: 6px 8px;
+                              font-family: var(--mono); font-size: 12px; white-space: pre-wrap;
+                              word-break: break-all; max-height: 160px; overflow-y: auto; margin: 6px 0; }
+            .ask-bubble .ask-hint { color: var(--dim); font-size: 12px; margin-top: 6px; }
             #help-box { position: fixed; inset: 0; background: rgba(0,0,0,0.5); display: none;
                         align-items: center; justify-content: center; z-index: 20; }
             #help-box .box { background: var(--panel); border: 1px solid var(--border); border-radius: 8px;
@@ -363,13 +335,8 @@
             <div class="panel" id="sidebar">
                 <div class="panel-head">会话
                     <span class="spacer"></span>
-                    <button class="btn" id="btn-toggle-hidden" title="显示/隐藏被隐藏的会话">隐藏</button>
-                    <button class="btn" id="btn-collapse-left" title="折叠会话列表">«</button>
-                    <button class="btn primary" id="btn-new-session">+ 新建</button>
-                </div>
-                <div id="workspace-bar">
-                    <select id="workspace-select" title="工作区"></select>
-                    <button class="btn" id="btn-open-dir" title="打开其他目录并在其中运行 peri">打开目录</button>
+                    <button class="btn" id="btn-collapse-left" title="隐藏会话列表">隐藏</button>
+                    <button class="btn primary" id="btn-new-session">+ 新session</button>
                 </div>
                 <input type="text" id="session-search" placeholder="搜索会话…" />
                 <div id="session-list"></div>
@@ -383,9 +350,6 @@
                 <div id="main-head">
                     <button class="btn" id="btn-expand-left" title="展开会话列表" style="display:none">☰</button>
                     <span id="main-title">未选择会话</span>
-                    <button class="btn" id="btn-rename">重命名</button>
-                    <button class="btn" id="btn-export">导出</button>
-                    <button class="btn danger" id="btn-delete">删除</button>
                     <button class="btn" id="btn-help" title="使用说明">帮助</button>
                     <button class="btn" id="btn-toggle-scroll" title="自动滚动到底部：开/关"></button>
                     <button class="btn" id="btn-toggle-right" title="折叠/展开右栏">»</button>
@@ -502,9 +466,6 @@
 
         <div id="statusbar">
             <span id="sb-conn">连接中…</span>
-            <span id="sb-model">model —</span>
-            <span id="sb-window">ctx window —</span>
-            <span id="sb-cache" title="最近30分钟内最多100次请求的平均缓存命中率">cache —</span>
         </div>
         <div id="toast"></div>
         <div id="confirm-box"><div class="box">
@@ -517,21 +478,6 @@
             <div id="reconnect-text" style="font-size:13px;color:var(--dim)">多次自动重连失败，当前处于未连接状态</div>
             <div class="acts"><button class="btn" id="reconnect-close">关闭</button>
             <button class="btn primary" id="reconnect-yes">重连</button></div>
-        </div></div>
-        <div id="dir-box"><div class="box">
-            <div style="font-weight:600;margin-bottom:10px">打开目录</div>
-            <div class="dir-row">
-                <input type="text" id="dir-path" placeholder="/绝对/路径或相对当前目录" />
-                <button class="btn" id="dir-parent" title="上级目录">..</button>
-                <button class="btn primary" id="dir-open">打开</button>
-            </div>
-            <div id="dir-list"></div>
-            <div class="acts"><button class="btn" id="dir-cancel">取消</button></div>
-        </div></div>
-        <div id="ask-box"><div class="box">
-            <div class="ask-title" id="ask-title"></div>
-            <div class="ask-body" id="ask-body"></div>
-            <div class="acts" id="ask-acts"></div>
         </div></div>
         <div id="help-box"><div class="box">
             <div style="font-weight:600;font-size:15px;margin-bottom:4px">Perihelion Web 客户端使用说明</div>
@@ -724,93 +670,110 @@
             Acp.connect(); // 手动重连：接管（?takeover=1）或普通重连进入被动等待
         }
 
-        // ═══════════════ AskUser / 权限审批模态框 ═══════════════
+        // ═══════════════ AskUser / 权限审批（文字询问，不弹窗）═══════════════
         // 服务端经 ACP transport 发来的 `session/request_permission` / `elicitation/create`
-        // 请求。未注册 handler 前浏览器静默丢弃 → 服务端 30s 超时。注册后弹出模态框，
-        // 让用户真正看到问题并选择，再以协议格式回发 `{id, result}`。
-        const askQueue = [];   // 请求排队：同一时刻只显示一个模态框
-        let askActive = false;
+        // 请求。未注册 handler 前浏览器静默丢弃 → 服务端 30s 超时。注册后把问题渲染
+        // 为聊天区气泡（assistant 样式 + 提示行），用户在输入框直接回复文字，答案经
+        // `send_response` 以协议格式回发 `{id, result}`。
+        //
+        // 单连接同一时刻只挂起一个问题（AskUserQuestion 工具 deprecated，实际并发为 1）；
+        // 新请求到达时若已有挂起问题，先按"取消"结算旧的（服务端会超时，此处避免残留）。
+        let pendingAsk = null;   // { kind, params, schema, keys, resolve }
+        let askRenderEl = null;  // 当前问题气泡 DOM（结算时移除）
 
-        // inputs: [{key, label, kind: "select"|"multiselect"|"text", options:[{value,label}], defaultValue}]
-        // actions: [{label, value, primary?, danger?}]
-        // resolve({ action: value|null, values: {key: value} })
-        function askModal(title, bodyHtml, inputs, actions) {
-            return new Promise((resolve) => {
-                askQueue.push({ title, bodyHtml, inputs, actions, resolve });
-                pumpAskQueue();
-            });
+        // 把问题渲染为聊天区气泡；返回 Promise，用户在输入框回复后 resolve 为
+        // 协议 result。新问题到达时先结算旧的（按取消）。
+        function renderAskQuestion(kind, title, bodyHtml, hint, keys, resolve) {
+            clearPendingAsk("cancel");
+            const msg = makeMessage("assistant", null);
+            msg.text = "";
+            msg.bubbleEl = document.createElement("div");
+            msg.bubbleEl.className = "bubble md";
+            msg.el.appendChild(msg.bubbleEl);
+            msg.bubbleEl.innerHTML = `<div class="ask-bubble">
+                <div style="font-weight:600">${esc(title)}</div>
+                ${bodyHtml || ""}
+                <div class="ask-hint">${esc(hint)}</div>
+            </div>`;
+            renderMessage(msg);
+            scrollBottom();
+            pendingAsk = { kind, params: null, schema: null, keys, resolve };
+            askRenderEl = msg.el;
+            $("prompt-input").placeholder = hint;
         }
 
-        // 断线/接管时清空 AskUser 模态框队列：resolve 所有排队项为"取消"并复位
-        // askActive。否则 onclose 后队列仍会弹出 stale 模态框（服务端请求已
-        // 超时/取消），且 askActive 卡 true 会永久阻塞 pumpAskQueue（modal 楔死）。
+        // 结算挂起问题：`mode` = "cancel"（取消）| "answer"（用户回复，answer 为协议 result）。
+        // cancel 分支：permission → {outcome:"cancelled"}；elicitation → {action:"cancel"}。
+        function clearPendingAsk(mode, answer) {
+            if (!pendingAsk) return;
+            const resolve = pendingAsk.resolve;
+            if (mode === "cancel") {
+                if (pendingAsk.kind === "permission") resolve({ outcome: "cancelled" });
+                else if (pendingAsk.kind === "elicitation") resolve({ action: "cancel" });
+                else resolve({ action: "cancel" });
+            } else {
+                resolve(answer);
+            }
+            if (askRenderEl && askRenderEl.parentNode) askRenderEl.parentNode.removeChild(askRenderEl);
+            askRenderEl = null;
+            pendingAsk = null;
+            $("prompt-input").placeholder = "输入消息…";
+        }
+
+        // 断线/接管时结算挂起问题（与旧模态框 rejectAskModals 语义一致）。
         function rejectAskModals() {
-            if (!askActive && !askQueue.length) return;
-            $("ask-box").style.display = "none";
-            askActive = false;
-            const stale = askQueue.splice(0);
-            for (const item of stale) item.resolve({ action: null, values: {} });
+            clearPendingAsk("cancel");
         }
 
-        function pumpAskQueue() {
-            if (askActive || !askQueue.length) return;
-            askActive = true;
-            const item = askQueue.shift();            const box = $("ask-box");
-            $("ask-title").textContent = item.title;
-            const body = $("ask-body");
-            body.innerHTML = item.bodyHtml || "";
-            // 表单输入区（elicitation 的 schema properties）
-            for (const inp of item.inputs || []) {
-                // 问题正文（description），header 仅为标签
-                const qdesc = inp.description ? `<div class="qdesc">${esc(inp.description)}</div>` : "";
-                if (inp.kind === "select") {
-                    const opts = (inp.options || []).map((o) =>
-                        `<option value="${esc(o.value)}" ${o.value === inp.defaultValue ? "selected" : ""}>${esc(o.label)}</option>`).join("");
-                    body.insertAdjacentHTML("beforeend",
-                        `<div class="ask-q"><div class="qlabel">${esc(inp.label)}</div>${qdesc}
-                         <select data-k="${esc(inp.key)}">${opts}</select></div>`);
-                } else if (inp.kind === "multiselect") {
-                    const opts = (inp.options || []).map((o) =>
-                        `<label class="multi"><input type="checkbox" data-multi="${esc(inp.key)}" value="${esc(o.value)}"
-                            ${(inp.defaultValue || []).includes(o.value) ? "checked" : ""} /> ${esc(o.label)}</label>`).join("");
-                    body.insertAdjacentHTML("beforeend",
-                        `<div class="ask-q"><div class="qlabel">${esc(inp.label)}</div>${qdesc}${opts}</div>`);
+        // 用户在输入框提交文字 → 按挂起问题的 kind 映射为协议 result。
+        function answerPendingAsk(text) {
+            const p = pendingAsk;
+            if (!p) return false;
+            const t = String(text || "").trim();
+
+            if (p.kind === "permission") {
+                // 匹配选项：优先按名称/optionId 精确，其次按 allow/reject/cancel 关键字。
+                const options = (p.params && p.params.options) || [];
+                const lower = t.toLowerCase();
+                const find = (pred) => options.find((o) => {
+                    const name = String(o.name || o.optionId || o.option_id || "").toLowerCase();
+                    const id = String(o.optionId || o.option_id || "").toLowerCase();
+                    return pred(name) || pred(id);
+                });
+                const allowOpt = find((s) => s.includes("allow") || s === "允许" || s === "yes" || s === "y");
+                const rejectOpt = find((s) => s.includes("reject") || s === "拒绝" || s === "no" || s === "n");
+                const chosen = /(允许|allow|yes|^y$)/i.test(lower) ? allowOpt
+                    : /(拒绝|reject|no|^n$)/i.test(lower) ? rejectOpt : null;
+                if (chosen) {
+                    clearPendingAsk("answer", { outcome: "selected", optionId: chosen.optionId || chosen.option_id || "" });
                 } else {
-                    body.insertAdjacentHTML("beforeend",
-                        `<div class="ask-q"><div class="qlabel">${esc(inp.label)}</div>${qdesc}
-                         <input type="text" data-k="${esc(inp.key)}" value="${esc(inp.defaultValue || "")}" /></div>`);
+                    clearPendingAsk("cancel");
                 }
+                return true;
             }
-            const acts = $("ask-acts");
-            acts.innerHTML = "";
-            const done = (action) => {
-                const values = {};
-                body.querySelectorAll("[data-k]").forEach((el) => { values[el.dataset.k] = el.value; });
-                for (const key of new Set(Array.from(body.querySelectorAll("[data-multi]")).map((el) => el.dataset.multi))) {
-                    // 用 dataset 过滤而非 `[data-multi="${key}"]` 属性选择器拼接——
-                    // key 含引号/特殊字符会破坏 CSS 选择器（review）。
-                    values[key] = Array.from(body.querySelectorAll("[data-multi]"))
-                        .filter((el) => el.dataset.multi === key && el.checked)
-                        .map((el) => el.value);
+
+            if (p.kind === "elicitation") {
+                // 单问题：自由文本即答案；多问题：不弹窗下无法结构化收集，
+                // 按 "key: value" 每行解析，否则回退为第一题的答案。
+                const schema = p.schema || {};
+                const properties = schema.properties || {};
+                const keys = p.keys || Object.keys(properties);
+                const content = {};
+                const lines = t.split(/\n+/).map((s) => s.trim()).filter(Boolean);
+                const lineByKey = new Map();
+                for (const line of lines) {
+                    const m = line.match(/^([^:：]+)[:：]\s*(.+)$/);
+                    if (m && properties[m[1].trim()]) lineByKey.set(m[1].trim(), m[2].trim());
                 }
-                box.style.display = "none";
-                askActive = false;
-                item.resolve({ action, values });
-                pumpAskQueue();
-            };
-            const cancelBtn = document.createElement("button");
-            cancelBtn.className = "btn";
-            cancelBtn.textContent = "取消";
-            cancelBtn.onclick = () => done(null);
-            acts.appendChild(cancelBtn);
-            for (const a of item.actions || []) {
-                const btn = document.createElement("button");
-                btn.className = "btn" + (a.primary ? " primary" : "") + (a.danger ? " danger" : "");
-                btn.textContent = a.label;
-                btn.onclick = () => done(a.value);
-                acts.appendChild(btn);
+                if (lineByKey.size) {
+                    for (const k of keys) if (lineByKey.has(k)) content[k] = lineByKey.get(k);
+                } else if (keys.length >= 1) {
+                    content[keys[0]] = t;
+                }
+                clearPendingAsk("answer", { action: "accept", content });
+                return true;
             }
-            box.style.display = "flex";
+            return false;
         }
 
         // 服务端请求：session/request_permission —— 工具调用权限审批
@@ -818,19 +781,22 @@
             const tc = params.toolCall || {};
             const toolName = tc.title || "未知工具";
             const toolId = tc.toolCallId || "";
-            let bodyHtml = `<div class="ask-tool">Agent 请求执行工具：<b>${esc(toolName)}</b>` +
+            let bodyHtml = `<div>Agent 请求执行工具：<b>${esc(toolName)}</b>` +
                 (toolId ? ` <span style="color:var(--dim)">(${esc(toolId)})</span>` : "") + "</div>";
             if (tc.rawInput !== undefined && tc.rawInput !== null) {
                 bodyHtml += `<pre>${esc(prettyJson(tc.rawInput))}</pre>`;
             }
             const options = params.options || [];
-            return askModal("请求权限", bodyHtml, [], options.map((o) => ({
-                label: o.name || o.optionId || o.option_id || String(o.optionId),
-                value: o.optionId || o.option_id || "",
-                primary: String(o.kind || "").startsWith("allow"),
-                danger: String(o.kind || "").startsWith("reject"),
-            }))).then(({ action }) =>
-                action ? { outcome: "selected", optionId: action } : { outcome: "cancelled" });
+            if (options.length) {
+                bodyHtml += `<div style="margin-top:6px">可选：` +
+                    options.map((o) => `<code>${esc(o.name || o.optionId || o.option_id || "")}</code>`).join(" / ") +
+                    `</div>`;
+            }
+            const hint = "回复 allow / reject / cancel（或选项名）";
+            return new Promise((resolve) => {
+                renderAskQuestion("permission", "请求权限", bodyHtml, hint, [], resolve);
+                if (pendingAsk) pendingAsk.params = params;
+            });
         }
 
         // 服务端请求：elicitation/create —— AskUser 结构化提问（wire: 内部标签 mode="form"）
@@ -838,36 +804,28 @@
             const schema = (params && params.requestedSchema) || {};
             const properties = schema.properties || {};
             const keys = Object.keys(properties);
-            const inputs = keys.map((key) => {
+            let bodyHtml = params.message ? `<div>${esc(params.message)}</div>` : "";
+            for (const key of keys) {
                 const p = properties[key] || {};
                 const label = p.title || key;
-                // 问题正文在 description（与 TUI acp_notifier::parse_elicitation_questions 同源）
                 const description = p.description || "";
-                const options = (p.oneOf || []).map((o) => ({ value: o.const, label: o.title || o.const }));
-                // 多选：items.anyOf（titled）或 items.enum（plain string）两种 wire 形态
+                bodyHtml += `<div style="margin-top:6px"><div><b>${esc(label)}</b></div>` +
+                    (description ? `<div style="color:var(--dim)">${esc(description)}</div>` : "");
+                const options = (p.oneOf || []).map((o) => o.title || o.const);
                 const multiItems = (p.items && p.items.anyOf) || [];
                 const multiOptions = multiItems.length
-                    ? multiItems.map((o) => ({ value: o.const, label: o.title || o.const }))
-                    : ((p.items && p.items.enum) || []).map((v) => ({ value: v, label: v }));
-                if (p.type === "array" || multiOptions.length) {
-                    return {
-                        key, label, description,
-                        kind: "multiselect",
-                        options: multiOptions,
-                        defaultValue: p.default || [],
-                    };
-                }
-                if (options.length) return { key, label, description, kind: "select", options, defaultValue: p.default || (options[0] && options[0].value) };
-                return { key, label, description, kind: "text", defaultValue: p.default || "" };
-            });
-            const bodyHtml = params.message ? `<div>${esc(params.message)}</div>` : "";
-            return askModal("问题", bodyHtml, inputs, [
-                { label: "提交", value: "accept", primary: true },
-            ]).then(({ action, values }) => {
-                if (!action) return { action: "cancel" };
-                const content = {};
-                for (const k of keys) content[k] = values[k];
-                return { action: "accept", content };
+                    ? multiItems.map((o) => o.title || o.const)
+                    : ((p.items && p.items.enum) || []).map(String);
+                const all = options.concat(multiOptions);
+                if (all.length) bodyHtml += `<div>选项：${all.map((o) => `<code>${esc(o)}</code>`).join(" / ")}</div>`;
+                bodyHtml += `</div>`;
+            }
+            const hint = keys.length === 1
+                ? "输入回答后回车（留空发送 = 取消）"
+                : "输入回答后回车（多问题按 `key: value` 每行一个；留空发送 = 取消）";
+            return new Promise((resolve) => {
+                renderAskQuestion("elicitation", "问题", bodyHtml, hint, keys, resolve);
+                if (pendingAsk) { pendingAsk.schema = schema; pendingAsk.keys = keys; }
             });
         }
 
@@ -912,9 +870,11 @@
         ];
         const State = {
             sessions: [],          // session/list 全量
-            workspaces: [],        // list_workspaces
             currentId: null,
-            currentCwd: ".",
+            // 服务器固定工作目录（服务端注入 meta `peri-session-cwd`）：独立 web
+            // 模式 = 启动目录，daemon 模式 = 会话目录。工作区在服务器装配时确定，
+            // 会话内不再切换；会话列表按此过滤。
+            currentCwd: (document.querySelector('meta[name="peri-session-cwd"]') || {}).content || ".",
             configOptions: null,   // {model, context_window, thinking_effort}
             messages: [],          // 当前线程消息（{kind, ...}）
             msgEls: new Map(),     // messageId -> DOM
@@ -922,9 +882,6 @@
             curAssistant: null,    // 流式分组：当前累积中的 assistant 消息（text + thought）
             lastAppend: null,      // 最近一次追加的元素/消息，用于判断 chunk 连续性
             tokens: { used: 0, input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
-            // 缓存命中率窗口：按请求累计 {ts, read, write}，取最近 30 分钟内最多 100 次
-            // 请求的平均命中率（webui_requirement.md §3.2）
-            cacheWindow: [],
             replaying: false,
             // 显示偏好（前端本地）：思考结果是否自动展开，默认展开（localStorage 持久化）
             autoExpandThinking: localStorage.getItem("peri.autoExpandThinking") !== "0",
@@ -988,43 +945,11 @@
 
         // ═══════════════ 会话侧栏 ═══════════════
         async function refreshSessions() {
-            const [list, workspaces] = await Promise.all([
-                // includeHidden：显示已隐藏的会话（含用户主动隐藏的会话）
-                Acp.rpc("session/list", { includeHidden: State.showHidden }, "session/list")
-                    .catch(() => ({ sessions: [] })),
-                Acp.rpc("session/list_workspaces", {}, "list_workspaces").catch(() => ({ workspaces: [] })),
-            ]);
+            const list = await Acp.rpc("session/list", { includeHidden: State.showHidden }, "session/list")
+                .catch(() => ({ sessions: [] }));
             State.sessions = (list.sessions || []).sort((a, b) =>
                 (b.updatedAt || b.updated_at || "").localeCompare(a.updatedAt || a.updated_at || ""));
-            State.workspaces = workspaces.workspaces || [];
-            renderWorkspaceSelect();
             renderSessionList();
-        }
-
-        function renderWorkspaceSelect() {
-            const sel = $("workspace-select");
-            // 首项固定为当前活跃目录（值用实际路径，供会话列表按 cwd 过滤），
-            // 其余工作区（有历史会话的目录）排后，避免与当前目录重复。
-            const cur = State.workspaces.find((w) => w.cwd === State.currentCwd);
-            const curLabel = State.currentCwd === "."
-                ? "当前目录"
-                : State.currentCwd + (cur ? ` (${cur.session_count})` : "");
-            const others = State.workspaces.filter((w) => w.cwd !== State.currentCwd);
-            const opts = others.map((w) =>
-                `<option value="${esc(w.cwd)}">${esc(w.cwd)} (${w.session_count})</option>`).join("");
-            sel.innerHTML = `<option value="${esc(State.currentCwd)}" selected>${esc(curLabel)}</option>` + opts;
-        }
-
-        // ═══════════════ 目录导航 / 工作区切换 ═══════════════
-        const DirNav = { current: null, parent: null, dirs: [] };
-
-        // 首次连接时把 currentCwd 从占位 "." 解析为服务端实际活跃目录（workspace/list_dirs
-        // 省略 path 即返回活跃目录），供会话列表按当前目录过滤；切换目录/下拉选择后
-        // currentCwd 已是实际路径，无需重解析。
-        async function resolveActiveCwd() {
-            if (State.currentCwd !== ".") return;
-            const res = await Acp.rpc("workspace/list_dirs", {}, "list_dirs");
-            if (res && res.current) State.currentCwd = res.current;
         }
 
         // 顶部工作区信息栏：路径取自 currentCwd（同步渲染），git 分支异步查
@@ -1048,13 +973,6 @@
             } catch (e) {
                 branchEl.classList.add("hidden");
             }
-        }
-
-        async function openDirPanel() {
-            $("dir-box").style.display = "flex";
-            // 初始以当前活跃目录为 base；"./" 时省略 path（服务端返回活跃目录）
-            const path = State.currentCwd && State.currentCwd !== "." ? State.currentCwd : null;
-            await navDir(path);
         }
 
         // ═══════════════ 帮助（使用说明弹窗）═══════════════
@@ -1085,8 +1003,8 @@
                 <tr><td><code>Ctrl+C</code> / <code>Cmd+C</code></td><td>任务运行中（且未选中文本）停止</td></tr>
             </table>
             <h3>会话管理（左侧栏）</h3>
-            <p><code>+ 新建</code> 创建会话；<code>隐藏</code> / 重命名 / 导出（JSON / Markdown）/ 删除；搜索框过滤会话；<code>显示已隐藏的会话</code> 开关。</p>
-            <p>工作区下拉切换目录；<code>打开目录</code> 浏览并切换到任意目录（支持 <code>..</code> 上级目录）。</p>
+            <p><code>+ 新session</code> 创建会话；每个会话条目提供 <code>隐藏</code> / 改名 / 导出（JSON / Markdown）/ 删除；搜索框过滤会话；<code>显示已隐藏的会话</code> 开关。侧栏头部 <code>隐藏</code> 折叠会话列表。</p>
+            <p>工作区在服务器装配时固定（daemon 创建会话时指定目录），会话内不切换。</p>
             <h3>输出区</h3>
             <p>请求标题可<strong>双击跳转</strong>到对应输出位置；选中 Agent 输出自动关联请求标题；自动滚动开关；思考结果可展开/折叠。</p>
             <h3>右栏（文件 / 变更）</h3>
@@ -1099,64 +1017,6 @@
 
         function closeHelp() {
             $("help-box").style.display = "none";
-        }
-
-        async function navDir(path) {
-            try {
-                const res = await Acp.rpc(
-                    "workspace/list_dirs",
-                    path ? { path } : {},
-                    "workspace/list_dirs");
-                DirNav.current = res.current;
-                DirNav.parent = res.parent || null;
-                DirNav.dirs = res.dirs || [];
-                renderDirList();
-            } catch (e) {
-                toast("目录列举失败: " + (e.message || JSON.stringify(e)));
-            }
-        }
-
-        function renderDirList() {
-            $("dir-path").value = DirNav.current || "";
-            const list = $("dir-list");
-            list.innerHTML = "";
-            const add = (label, ic, fn) => {
-                const d = document.createElement("div");
-                d.className = "dnode";
-                d.innerHTML = `<span class="ic">${ic}</span><span>${esc(label)}</span>`;
-                d.onclick = fn;
-                list.appendChild(d);
-            };
-            if (DirNav.parent) add(".. / " + DirNav.parent, "↰", () => navDir(DirNav.parent));
-            DirNav.dirs.forEach((d) => add(d.name, "▸", () => navDir(d.path)));
-            if (!DirNav.parent && DirNav.dirs.length === 0) add("（空目录）", "·", () => {});
-        }
-
-        async function confirmOpenDir() {
-            const cwd = $("dir-path").value.trim();
-            if (!cwd) { toast("请输入目录路径"); return; }
-            try {
-                const res = await Acp.rpc("workspace/open", { cwd }, "workspace/open");
-                if (res && res.ok) {
-                    $("dir-box").style.display = "none";
-                    State.currentCwd = res.cwd || State.currentCwd;
-                    Term.reconnectForCwd(); // 终端按新工作目录重启
-                    // 切换目录后旧会话不再有效：清空当前会话，重连后 onOpen 拉新列表
-                    State.currentId = null;
-                    clearMessages();
-                    $("main-title").textContent = "未选择会话";
-                    refreshCwdBar();
-                    refreshChanges();
-                    // 触发重连：服务端已换新 config，onclose 的 3s 自动重连为兜底，
-                    // 这里立即重连（connect 内会清掉自动重连定时器）
-                    Acp.ws.close();
-                    Acp.connect();
-                } else {
-                    toast("切换失败: " + JSON.stringify(res));
-                }
-            } catch (e) {
-                toast("切换失败: " + (e.message || JSON.stringify(e)));
-            }
         }
 
         // 会话是否有效：有消息的会话才展示。空会话（无标题、messageCount=0）是
@@ -1246,11 +1106,12 @@
         }
 
         async function newSession() {
-            const cwd = $("workspace-select").value || ".";
+            // 工作区在服务器装配时固定：web/daemon 模式忽略 cwd 参数（强制服务器目录），
+            // TUI/stdio 传 "."。会话 cwd 以服务端返回为准（列表按 currentCwd 过滤）。
+            const cwd = State.currentCwd && State.currentCwd !== "." ? State.currentCwd : ".";
             try {
                 const res = await Acp.rpc("session/new", { cwd, permission_mode: "default" }, "session/new");
                 State.currentId = res.sessionId;
-                State.currentCwd = cwd;
                 Term.reconnectForCwd(); // 终端按新会话 cwd 重启
                 refreshCwdBar();
                 refreshChanges();
@@ -1278,7 +1139,6 @@
                 const sessInfo = State.sessions.find((s) => s.sessionId === sid);
                 $("main-title").textContent = (sessInfo && sessInfo.title) || "会话 " + String(sid).slice(0, 8);
                 State.tokens = { used: 0, input: 0, output: 0, cacheRead: 0, cacheWrite: 0 };
-                State.cacheWindow = [];
                 // 切换会话：重置运行态（队列按会话隔离，由服务端持久化，无需本地清空）
                 State.prompting = false;
                 State.inFlightPrompts = 0;
@@ -1671,36 +1531,12 @@
             State.tokens.output = num(u.output_tokens, num(meta.outputTokens, State.tokens.output));
             State.tokens.cacheRead = num(u.cache_read_tokens, num(meta.cacheReadTokens, State.tokens.cacheRead));
             State.tokens.cacheWrite = num(u.cache_creation_tokens, num(meta.cacheCreationTokens, State.tokens.cacheWrite));
-            // 每次 usage_update 对应一次 LLM 请求，其 cacheReadTokens/cacheCreationTokens
-            // 即为该请求的读/写缓存 token —— 采样进命中率窗口（最近 30 分钟 / 最多 100 次）
-            const reqRead = num(u.cache_read_tokens, num(meta.cacheReadTokens, 0));
-            const reqWrite = num(u.cache_creation_tokens, num(meta.cacheCreationTokens, 0));
-            if (reqRead > 0 || reqWrite > 0) pushCacheSample(reqRead, reqWrite);
             if (u.used !== undefined) State.tokens.used = Number(u.used);
             if (u.size !== undefined) State.contextWindow = Number(u.size) || State.contextWindow;
             updateTokenBar();
         }
 
-        // 缓存命中率窗口：按请求累计 {ts, read, write}，裁剪到最近 30 分钟内最多 100 次
-        function pushCacheSample(read, write) {
-            State.cacheWindow.push({ ts: Date.now(), read, write });
-            const cutoff = Date.now() - 30 * 60 * 1000;
-            State.cacheWindow = State.cacheWindow.filter((s) => s.ts >= cutoff).slice(-100);
-        }
-
-        // 平均缓存命中率 = ΣcacheRead / (ΣcacheRead + ΣcacheCreation)，无采样返回 null
-        function cacheHitRate() {
-            const w = State.cacheWindow;
-            const totalRead = w.reduce((a, s) => a + s.read, 0);
-            const totalWrite = w.reduce((a, s) => a + s.write, 0);
-            const denom = totalRead + totalWrite;
-            return denom ? Math.round((totalRead / denom) * 100) : null;
-        }
-
         function updateTokenBar() {
-            // 缓存命中率替代 in/out/cache-r 总量展示（webui_requirement.md §3.2）
-            const hit = cacheHitRate();
-            $("sb-cache").textContent = hit === null ? "cache —" : `cache 命中率 ${hit}%`;
             const t = State.tokens;
             const windowSize = State.contextWindow || 200000;
             const used = t.used || t.input || 0;
@@ -2224,7 +2060,6 @@
             const winOpt = opts.find((o) => o.id === "context_window");
             if (winOpt) {
                 State.contextWindow = parseInt(winOpt.currentValue || winOpt.value || "200000", 10) || 200000;
-                $("sb-window").textContent = "ctx window " + fmtNum(State.contextWindow);
             }
             const sel = $("model-select");
             if (modelOpt && modelOpt.options) {
@@ -2539,29 +2374,6 @@
         function wireEvents() {
             $("btn-new-session").onclick = newSession;
             $("session-search").oninput = renderSessionList;
-            $("workspace-select").onchange = () => {
-                const cwd = $("workspace-select").value || ".";
-                if (cwd !== State.currentCwd) {
-                    // 选择历史工作区 = 真正切换到该目录（workspace/open + 重连）。
-                    // 仅切过滤会导致 session/new（web 模式强制 active_cwd）把新会话
-                    // 创建在旧目录、且不出现在该工作区的会话列表里。
-                    $("dir-path").value = cwd;
-                    confirmOpenDir();
-                } else {
-                    State.currentCwd = cwd;
-                    refreshCwdBar();
-                    refreshChanges();
-                    refreshFileTree();
-                    renderSessionList();
-                }
-            };
-            $("btn-open-dir").onclick = openDirPanel;
-            $("dir-cancel").onclick = () => { $("dir-box").style.display = "none"; };
-            $("dir-open").onclick = confirmOpenDir;
-            $("dir-parent").onclick = () => { if (DirNav.parent) navDir(DirNav.parent); };
-            $("dir-path").addEventListener("keydown", (e) => {
-                if (e.key === "Enter") { e.preventDefault(); confirmOpenDir(); }
-            });
             $("file-search").oninput = async () => {
                 const q = $("file-search").value.trim();
                 if (!q) { refreshFileTree(); return; }
@@ -2682,8 +2494,8 @@
             // Web 客户端不能关掉共享的服务端进程。
             document.addEventListener("keydown", (e) => {
                 if (e.key === "Escape") {
-                    // AskUser/权限模态框优先：Esc 等价取消
-                    if (askActive) { $("ask-acts").querySelector(".btn").click(); return; }
+                    // AskUser/权限问题优先：Esc 等价取消（清除气泡、回发 cancelled/cancel）
+                    if (pendingAsk) { clearPendingAsk("cancel"); return; }
                     // 帮助弹窗：Esc 关闭
                     if ($("help-box").style.display !== "none") { closeHelp(); return; }
                     if (State.completion) { closeCompletion(); return; }
@@ -2711,9 +2523,6 @@
                 if (State.completion && !e.target.closest("#completion-popup") &&
                     !e.target.closest("#prompt-input")) closeCompletion();
             });
-            $("btn-rename").onclick = () => State.currentId && renameSession(State.currentId);
-            $("btn-export").onclick = () => State.currentId && exportSession(State.currentId);
-            $("btn-delete").onclick = () => State.currentId && deleteSession(State.currentId);
             $("btn-help").onclick = openHelp;
             $("help-close").onclick = closeHelp;
             // ── 被占用状态下点击连接状态 → 重新发起强制接管 ──
@@ -2728,10 +2537,6 @@
             // ── 会话隐藏/显示 ──
             $("chk-show-hidden").checked = State.showHidden;
             $("chk-show-hidden").onchange = toggleShowHidden;
-            $("btn-toggle-hidden").onclick = () => {
-                $("chk-show-hidden").checked = !State.showHidden;
-                toggleShowHidden();
-            };
             // ── 请求标题栏：双击跳转 + 最大字符设置 ──
             $("rt-text").ondblclick = jumpToTitleRequest;
             $("rt-maxlen").value = State.titleMaxLen;
@@ -2893,6 +2698,12 @@
             closeCompletion();
             pushInputHistory(text);
             input.value = "";
+            // 挂起问题（AskUser / 权限审批）：文字回复直接作为答案回发，不进入
+            // agent 管线（不建会话 / 不入队 / 不计 prompting）。
+            if (pendingAsk) {
+                answerPendingAsk(text);
+                return;
+            }
             if (State.prompting) {
                 // Agent 忙：新请求入 SUSPEND 队列（服务端持久化），空闲后由用户
                 // 在队列面板手动移入 ACTIVE 或点击"开始"执行（需求 7）
@@ -3373,7 +3184,6 @@
                 console.debug("unstable-event:", params);
             });
             Acp.onOpen = async () => {
-                await resolveActiveCwd().catch(() => {});
                 await refreshCwdBar().catch(() => {});
                 await refreshSessions().catch(() => {});
                 await refreshFileTree().catch(() => {});

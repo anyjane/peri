@@ -126,7 +126,6 @@ Web 前端（浏览器）经 WebSocket 承载 JSON-RPC 2.0 帧。**WebSocket 帧
 | `session/rename`（stdio 补齐） | 1 | `{session_id, title}` → `{}` | `thread_store.update_title` | §6.1 |
 | `session/list_files` | 1 | `{cwd?, path?, max_depth?, name_filter?}` → `[{path, name, is_dir, size, modified}]` | `collect_files`（glob.rs:49）/ `ignore::WalkBuilder` | §4.1 / §4.2 |
 | `session/read_file` | 1 | `{path, offset?, limit?}` → `{content, total_lines}` | `read_file_content`（at_mention/file_reader.rs:28） | §4.3 |
-| `session/list_workspaces` | 1 | `{}` → `[{cwd, session_count}]` | `list_threads` 取 distinct cwd | §4.1 |
 | `session/estimate_tokens`（可选） | 1 | `{text}` → `{tokens}` | `chars()/4` 纯函数 | §2.3 |
 | `session/set_model`（注册 handler） | 2 | `{session_id, model}` → `{}` | client 已有（client.rs:432），服务端补分发 | §1.2 |
 | `session/switch-provider` | 2 | `{session_id, provider}` → `{}` | 落地为 config 分发 | §1.2 |

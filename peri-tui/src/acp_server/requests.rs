@@ -117,38 +117,17 @@ pub(crate) async fn handle_request(
                 .map_err(|e| AcpError::new(-32603, format!("Serialize failed: {e}")))
         }
 
-        "workspace/list_dirs" => {
-            let path = params.get("path").and_then(|v| v.as_str());
-            dispatch::list_dirs(&cfg.active_cwd, path).map_err(|e| AcpError::new(-32602, e))
-        }
-
-        "workspace/open" => {
-            let cwd = params
-                .get("cwd")
-                .and_then(|v| v.as_str())
-                .unwrap_or("")
-                .to_string();
-            match &cfg.workspace_switch {
-                Some(switcher) => switcher.switch(&cwd).await,
-                None => Err(AcpError::new(
-                    -32601,
-                    "workspace/open not supported in this mode",
-                )),
-            }
-        }
-
         "session/new" => {
-            // Model A：web 模式（有 workspace_switch）强制会话目录为当前活跃目录，
+            // web/daemon 模式（active_cwd = Some）强制会话目录为固定工作目录，
             // 忽略前端传值，保证 MCP/插件/hooks 与 session cwd 一致。
-            // TUI/stdio 无 switcher，保持原行为（用前端 cwd 参数）。
-            let cwd = if cfg.workspace_switch.is_some() {
-                cfg.active_cwd.clone()
-            } else {
-                params
+            // TUI/stdio（active_cwd = None）用前端 cwd 参数。
+            let cwd = match &cfg.active_cwd {
+                Some(cwd) => cwd.clone(),
+                None => params
                     .get("cwd")
                     .and_then(|v| v.as_str())
                     .unwrap_or(".")
-                    .to_string()
+                    .to_string(),
             };
             let meta = ThreadMeta::new(&cwd);
             let thread_id = cfg
@@ -470,10 +449,6 @@ pub(crate) async fn handle_request(
             }))
             .map_err(|e| AcpError::new(-32603, format!("Serialize failed: {e}")))
         }
-
-        "session/list_workspaces" => dispatch::list_workspaces(cfg.thread_store.as_ref())
-            .await
-            .map_err(|e| AcpError::new(-32603, e)),
 
         "session/list_files" => {
             let cwd = dispatch::param_str(params, "cwd", ".");

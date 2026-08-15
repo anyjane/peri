@@ -19,8 +19,8 @@ static GLOBAL: tikv_jemallocator::Jemalloc = tikv_jemallocator::Jemalloc;
 #[derive(Parser)]
 #[command(name = "peri-daemon", version, about = "Peri Daemon — 多会话 Web 服务端")]
 struct Cli {
-    /// 监听地址（默认 0.0.0.0，监听所有网卡）
-    #[arg(long, default_value = "0.0.0.0", env = "HOST")]
+    /// 监听地址（默认 127.0.0.1，仅本机访问；如需局域网请显式 --host 0.0.0.0）
+    #[arg(long, default_value = "127.0.0.1", env = "HOST")]
     host: String,
     /// 监听端口（默认 8000）
     #[arg(long, default_value_t = 8000, env = "PORT")]

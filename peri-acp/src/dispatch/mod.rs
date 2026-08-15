@@ -15,7 +15,6 @@ pub mod init;
 pub mod list_dirs;
 pub mod list_files;
 pub mod list_sessions;
-pub mod list_workspaces;
 pub mod prompt;
 pub mod read_file;
 pub mod rewind;
@@ -29,15 +28,13 @@ pub use init::build_initialize_response;
 pub use list_dirs::list_dirs;
 pub use list_files::list_files;
 pub use list_sessions::list_sessions_as_info;
-pub use list_workspaces::list_workspaces;
 pub use prompt::{extract_prompt_params, handle_prompt};
 
 /// 解析浏览类方法的 `cwd`/`path` 为规范化路径（`list_dirs` / `list_files` 共用，
 /// 消除此前两份语义各异的路径解析实现）。
 ///
 /// `path` 省略 = `cwd` 自身；相对路径相对 `cwd` 解析；绝对路径直接使用。
-/// 只保证路径存在，不做工作区包含限制——base 由客户端自选（本地全盘可浏览，
-/// 与 `workspace/open` 的切换语义一致）。
+/// 只保证路径存在，不做工作区包含限制——base 由客户端自选（本地全盘可浏览）。
 pub(crate) fn resolve_base(cwd: &str, path: Option<&str>) -> Result<PathBuf, String> {
     let base = match path {
         Some(p) => Path::new(cwd).join(p),

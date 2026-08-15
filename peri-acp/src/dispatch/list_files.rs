@@ -1,7 +1,7 @@
 //! session/list_files dispatch — 结构化目录树列举。
 //!
 //! `path` 相对 `cwd`（默认 "."），路径解析统一走 `super::resolve_base`
-//! （base 由客户端自选，与 `list_dirs`/`workspace/open` 的本地可浏览语义一致）。
+//! （base 由客户端自选，与 `list_dirs` 的本地可浏览语义一致）。
 
 use peri_middlewares::tools::filesystem::list_files_structured;
 
